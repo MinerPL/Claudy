@@ -1,5 +1,4 @@
 ---
-name: pet-kolor
 description: "Kolory kraba: lista, a z nazwą zmiana"
 disable-model-invocation: true
 user-invocable: false

@@ -1,5 +1,4 @@
 ---
-name: pet-poglaszcz
 description: "Pogłaszcz kraba"
 disable-model-invocation: true
 user-invocable: false

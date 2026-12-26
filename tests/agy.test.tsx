@@ -118,10 +118,6 @@ test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) =>
     files.set(plain(e.path), e.text)
     return { value: undefined }
   })
-  on('fs.remove', (_, e) => {
-    files.delete(plain(e.path))
-    return { value: undefined }
-  })
 
   const run = async (command: string, args: string) => (await $.command.run({ command, args } as Parameters<typeof $.command.run>[0])).text
 
@@ -135,6 +131,9 @@ test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) =>
   expect(files.size).toBe(0)
   expect(await run('pet-agy', '')).toContain('agy plugin install')
 
+  // Nothing to disconnect yet: no file is made for it.
+  expect(await run('pet-agy', 'wylacz')).toContain('osobno')
+  expect(files.size).toBe(0)
   expect(await run('pet-agy', 'wlacz')).toContain('agy plugin install')
   expect([...files.keys()]).toEqual([path])
   files.set('/h/.gemini/config/plugins/claudy/plugin.json', '{}')
@@ -164,9 +163,10 @@ test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) =>
   await settled()
   expect(own()).toMatchObject({ pets: pets + 2, color: COLORS[2]!.id, character: 'klaudia' })
 
-  // Stopped while a write is still running: the file may not come back, and agy's own files stay.
+  // Stopped while a write is still running: the file stays empty, and agy's own files as they were.
   void run('pet', 'poglaszcz')
   expect(await run('pet-agy', 'wylacz')).toContain('osobno')
   await settled()
-  expect([...files.keys()].sort()).toEqual(['/h/.claudy/pet.json', '/h/.gemini/config/plugins/claudy/plugin.json'])
+  expect(files.get(path)).toBe('')
+  expect([...files.keys()].sort()).toEqual([path, '/h/.claudy/pet.json', '/h/.gemini/config/plugins/claudy/plugin.json'])
 })

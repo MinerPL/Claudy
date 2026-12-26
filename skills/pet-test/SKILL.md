@@ -1,5 +1,4 @@
 ---
-name: pet-test
 description: "Tryb testowy: wszystkie skiny odblokowane"
 disable-model-invocation: true
 user-invocable: false

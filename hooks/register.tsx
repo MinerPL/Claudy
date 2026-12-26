@@ -454,7 +454,7 @@ async function agentsCommand($: EngineInterface, args: string): Promise<string> 
 const AGY_KEY = 'agy-v1'
 let agyQueue: Promise<unknown> = Promise.resolve()
 
-/** One change of the shared file at a time: a write still running must not bring back what `wylacz` removes. */
+/** One change of the shared file at a time: a write still running must not bring back what `wylacz` empties. */
 function inAgyQueue<T>(work: () => Promise<T>): Promise<T> {
   const done = agyQueue.then(work)
   agyQueue = done.catch(() => undefined)
@@ -510,7 +510,12 @@ async function agyCommandRun($: EngineInterface, args: string): Promise<string> 
 
   if (ask === 'off') {
     await $.store.set(AGY_KEY, false)
-    await inAgyQueue(() => $.fs.remove(claudePath(home)).catch(() => undefined))
+    // Emptied, which agy takes for no file: older engines have no $.fs.remove.
+    await inAgyQueue(async () => {
+      if (await $.fs.exists(claudePath(home))) {
+        await $.fs.write(claudePath(home), '')
+      }
+    })
 
     return 'Krab w agy żyje znów osobno.'
   }

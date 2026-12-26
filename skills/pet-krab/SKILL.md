@@ -1,5 +1,4 @@
 ---
-name: pet-krab
 description: "Krab zamiast Klaudii"
 disable-model-invocation: true
 user-invocable: false

@@ -1,5 +1,4 @@
 ---
-name: pet-agenci
 description: "Tokeny: agy i Claude Code"
 disable-model-invocation: true
 user-invocable: false

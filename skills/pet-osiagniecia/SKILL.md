@@ -1,5 +1,4 @@
 ---
-name: pet-osiagniecia
 description: "Osiągnięcia: zdobyte i do zdobycia"
 disable-model-invocation: true
 user-invocable: false

@@ -1,5 +1,4 @@
 ---
-name: pet-skin
 description: "Skiny kraba: lista, a z nazwą zmiana"
 disable-model-invocation: true
 user-invocable: false

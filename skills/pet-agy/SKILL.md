@@ -1,5 +1,4 @@
 ---
-name: pet-agy
 description: "Krab pod polem wpisywania (wlacz · wylacz)"
 disable-model-invocation: true
 user-invocable: false

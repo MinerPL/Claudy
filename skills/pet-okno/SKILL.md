@@ -1,5 +1,4 @@
 ---
-name: pet-okno
 description: "Krab w okienku na pulpicie"
 disable-model-invocation: true
 user-invocable: false

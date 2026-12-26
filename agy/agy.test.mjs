@@ -156,7 +156,9 @@ test('the plugin brings a command for every name, and the hook answers each', as
   assert.deepEqual(fs.readdirSync(skills).sort(), known.map(k => k[0]).sort())
   for (const [name, hint] of known) {
     const text = fs.readFileSync(path.join(skills, name, 'SKILL.md'), 'utf8')
-    assert.ok(text.includes(`name: ${name}\ndescription: ${JSON.stringify(hint)}\n`), name)
+    assert.ok(text.startsWith(`---\ndescription: ${JSON.stringify(hint)}\n`), name)
+    // With a name Claude Code takes `/pet` for the skill and refuses the mod's own command: none of the mod then starts.
+    assert.doesNotMatch(text, /^name:/m, name)
     assert.match(text, /^user-invocable: false$/m, 'hidden in Claude Code')
     // The window opens a browser: tried by hand.
     if (name !== 'pet-okno') assert.doesNotMatch(await c.pet(`/claudy:${name}`), /Nie znam|nie udało/, name)

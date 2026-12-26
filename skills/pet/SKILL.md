@@ -1,5 +1,4 @@
 ---
-name: pet
 description: "Krab: seria, tokeny, ranking i lista komend"
 disable-model-invocation: true
 user-invocable: false

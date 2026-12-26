@@ -1,5 +1,4 @@
 ---
-name: pet-zamknij
 description: "Zamknij okienko kraba"
 disable-model-invocation: true
 user-invocable: false

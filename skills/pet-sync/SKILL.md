@@ -1,5 +1,4 @@
 ---
-name: pet-sync
 description: "Ta sama seria na kilku komputerach (kod · dolacz <kod> · wyjdz)"
 disable-model-invocation: true
 user-invocable: false

@@ -324,6 +324,7 @@ export function agyCrab(files: AgyFiles, today: string): AgyCrab {
 
 /**
  * The commands in agy's `/` menu, each a file in skills/: from any other folder agy puts its path in the name.
+ * They have no `name:`: with one, Claude Code refuses the mod's own `/pet`; agy names them after their folders.
  * `user-invocable: false` there keeps them out of Claude Code, which has its own; agy shows them all the same. The menu completes names alone, not the words
  * after them, so what is picked most has a name of its own; `does` is the same thing said as `/pet …`.
  */

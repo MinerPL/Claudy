@@ -1,5 +1,4 @@
 ---
-name: pet-znajomi
 description: "Ranking znajomych (dolacz <serwer>#<grupa> <nick> · zaproszenie · odswiez · wyjdz)"
 disable-model-invocation: true
 user-invocable: false
