@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addStatusLine, agyCommand, agyCrab, measureAgy, parseAgyLimits, removeStatusLine } from '../hooks/agy.js'
+import { addStatusLine, agyCommand, agyCrab, measureAgy, parseAgyLimits, parseLooks, removeStatusLine, wearLook } from '../hooks/agy.js'
 import { COLORS } from '../hooks/pet.js'
 
 test('agy settings: only our status line is added and removed', async () => {
@@ -21,37 +21,47 @@ test('agy settings: only our status line is added and removed', async () => {
 })
 
 const NO_LIMITS = parseAgyLimits('')
+const at = (day: string, hour = 12) => Date.parse(`${day}T${String(hour).padStart(2, '0')}:00:00Z`)
 const quota = (left: number, more = {}) => ({ quota: { a: { remaining_fraction: left, ...more } } })
 
 test('a 5-hour limit in agy counts as Claude does', async () => {
   const five = (left: number, reset_time: string) => quota(left, { reset_time, reset_in_seconds: 9000 })
-  const a = measureAgy(NO_LIMITS, five(0.5, '2026-12-10T15:00:00Z'), '2026-12-10')
+  const a = measureAgy(NO_LIMITS, five(0.5, '2026-12-10T15:00:00Z'), at('2026-12-10'))
   expect(a.data.limits).toEqual({ '2026-12-10': 50 })
-  const b = measureAgy(a, five(0.1, '2026-12-10T15:00:00Z'), '2026-12-10')
+  const b = measureAgy(a, five(0.1, '2026-12-10T15:00:00Z'), at('2026-12-10'))
   expect(b.data.best).toBe(1)
   expect(b.data.maxed).toEqual(['2026-12-10T15:00'])
-  expect(measureAgy(b, five(0.1, '2026-12-10T15:00:00Z'), '2026-12-10')).toBe(b)
+  expect(measureAgy(b, five(0.1, '2026-12-10T15:00:00Z'), at('2026-12-10'))).toBe(b)
   // A fresh window does not take the day back.
-  expect(measureAgy(b, five(1, '2026-12-10T20:00:00Z'), '2026-12-10').data.limits).toEqual({ '2026-12-10': 90 })
+  expect(measureAgy(b, five(1, '2026-12-10T20:00:00Z'), at('2026-12-10', 16)).data.limits).toEqual({ '2026-12-10': 90 })
+  // An idle session still shows yesterday's window: it is not today's use.
+  expect(measureAgy(b, five(0.1, '2026-12-10T15:00:00Z'), at('2026-12-11'))).toBe(b)
 })
 
 test('with a weekly limit alone, the goal is each day\'s even share', async () => {
-  const week = (used: number) => ({ quota: { 'gemini-weekly': { remaining_fraction: 1 - used / 100, reset_in_seconds: 300000 } } })
+  const week = (used: number, reset_time = '2026-12-11T18:00:00Z') => ({ quota: { 'gemini-weekly': { remaining_fraction: 1 - used / 100, reset_in_seconds: 300000, reset_time } } })
   // What was used before the first look is not today's.
-  let state = measureAgy(NO_LIMITS, week(30), '2026-12-10')
+  let state = measureAgy(NO_LIMITS, week(30), at('2026-12-10'))
   expect(state.data.limits['2026-12-10']).toBe(0)
-  state = measureAgy(state, week(42), '2026-12-10')
+  state = measureAgy(state, week(42), at('2026-12-10'))
   expect(state.data.limits['2026-12-10']).toBe(84)
   expect(state.data.maxed).toBe(undefined)
-  state = measureAgy(state, week(43), '2026-12-11')
+  // Another session with an older reading: nothing was renewed, and what it says is not counted again.
+  expect(measureAgy(state, week(40), at('2026-12-10'))).toBe(state)
+  // The reset jitters by seconds; another account's is days away, and its use is not today's either.
+  expect(measureAgy(state, week(40, '2026-12-11T18:00:09Z'), at('2026-12-10'))).toBe(state)
+  expect(measureAgy(state, week(60, '2026-12-14T09:00:00Z'), at('2026-12-10')).data.limits['2026-12-10']).toBe(84)
+  state = measureAgy(state, week(43), at('2026-12-11'))
   expect(state.data.limits['2026-12-11']).toBe(7)
   // Renewed in the middle of the day: all that is used is new.
-  state = measureAgy(state, week(12), '2026-12-11')
+  state = measureAgy(state, week(12, '2026-12-18T18:00:00Z'), at('2026-12-11', 19))
   expect(state.data.limits['2026-12-11']).toBe(84)
   expect(state.data.best).toBe(2)
   // Kept between redraws in the file.
   expect(parseAgyLimits(JSON.stringify({ ...state.data, long: state.long, kind: state.kind })).long).toEqual(state.long)
-  expect(measureAgy(state, {}, '2026-12-11')).toBe(state)
+  expect(measureAgy(state, {}, at('2026-12-11', 20))).toBe(state)
+  // The week that is over, from a session left open.
+  expect(measureAgy(state, week(95), at('2026-12-11', 20))).toBe(state)
 })
 
 test('agy with Claude Code: later looks win, the streak is common, the leaderboard gets agy alone', async () => {
@@ -65,8 +75,20 @@ test('agy with Claude Code: later looks win, the streak is common, the leaderboa
   expect(crab.shared.best).toBe(1)
   expect(crab.shared.tokens).toEqual({ '2026-12-10': { used: 20, cache: 0 } })
   expect(agyCrab({ ...files, pet: JSON.stringify({ color: 'blue', lookAt: 6 }) }, '2026-12-10').shown).toMatchObject({ color: 'blue', skin: 'classic' })
+  // The leaderboard gets no tokens of agy's, only the other computers'.
+  const device = { personId: 'p', limits: {}, best: 0, tokens: { '2026-12-10': { used: 7, cache: 0 } }, earned: {} }
+  const synced = agyCrab({ ...files, remote: { d: device }, pet: '' }, '2026-12-10')
+  expect(synced.shared.tokens).toEqual({ '2026-12-10': { used: 27, cache: 0 } })
+  expect(synced.ranked.tokens).toEqual({ '2026-12-10': { used: 7, cache: 0 } })
+  expect(synced.ranked.limits).toEqual(synced.shared.limits)
   // A skin beyond the common record is not worn.
   expect(agyCrab({ ...files, claude: '', pet: JSON.stringify({ skin: 'neon', lookAt: 6 }) }, '2026-12-10').shown.skin).toBe('classic')
+})
+
+test('a skin unlocked only in agy leaves the one worn here', async () => {
+  const mine = { limits: {}, skin: 'neon', best: 3 }
+  expect(wearLook(mine, parseLooks('{"skin":"wizard","color":"blue","character":"klaudia"}').data)).toMatchObject({ skin: 'neon', color: 'blue', character: 'klaudia' })
+  expect(wearLook(mine, parseLooks('{"skin":"classic"}').data).skin).toBe('classic')
 })
 
 test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) => {
@@ -104,7 +126,7 @@ test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) =>
   const run = async (command: string, args: string) => (await $.command.run({ command, args } as Parameters<typeof $.command.run>[0])).text
 
   const settled = () => new Promise<void>(resolve => later(resolve, 50))
-  const own = () => store.get('pet-v2') as { character?: string; color?: string }
+  const own = () => store.get('pet-v2') as { character?: string; color?: string; pets?: number }
   const path = '/h/.claudy/claude.json'
   const shared = () => JSON.parse(files.get(path)!)
 
@@ -135,6 +157,12 @@ test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) =>
   await run('pet', 'postac klaudia')
   await settled()
   expect(own().character).toBe('klaudia')
+
+  // Changes that come together all count.
+  const { pets = 0 } = own()
+  await Promise.all([run('pet', 'poglaszcz'), run('pet', `kolor ${COLORS[2]!.id}`), run('pet', 'poglaszcz')])
+  await settled()
+  expect(own()).toMatchObject({ pets: pets + 2, color: COLORS[2]!.id, character: 'klaudia' })
 
   // Stopped while a write is still running: the file may not come back, and agy's own files stay.
   void run('pet', 'poglaszcz')

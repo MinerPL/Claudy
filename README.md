@@ -265,11 +265,14 @@ Odpowiada hook, zanim ruszy model, więc komendy nie zużywają tokenów. Ikonę
 - Aplikacja i IDE AntiGravity nie mają miejsca na kraba pod polem wpisywania.
 
 **Razem z Claude Code** na tym samym komputerze: `/pet-agy wlacz` w Claude Code. Wygląd wybrany w jednym przechodzi do drugiego,
-a krab w `agy` widzi też serię z Claude Code. Żeby także ranking liczył oba razem, połącz je przez `/pet-sync`; inaczej to dwa osobne wiersze.
+a krab w `agy` widzi też serię z Claude Code. Żeby w rankingu był jeden wiersz, połącz je przez `/pet-sync`; inaczej to dwa osobne.
+
+**Ranking nie liczy tokenów `agy`:** nowa rozmowa zaczyna się tam od kilkunastu tysięcy tokenów, więc nie byłyby porównywalne z Claude'em.
+Z `agy` idą do niego tylko nick, seria i rekord, a tokeny wyłącznie z Claude Code połączonego przez `/pet-sync`.
 
 **Co jest czytane i wysyłane:** `agy` podaje pluginowi stan (także e-mail konta), ostatnią wiadomość i ścieżkę do logu rozmowy.
 Claudy zapisuje w `~/.claudy` tylko limity, liczbę tokenów na dzień, wygląd i ustawienia rankingu. E-maila ani treści rozmów nie zapisuje.
-Z siecią łączy się dopiero po `/pet-znajomi dolacz` albo `/pet-sync` i wysyła to samo co w Claude Code.
+Z siecią łączy się dopiero po `/pet-znajomi dolacz` albo `/pet-sync` i wysyła to samo co w Claude Code, ale bez tokenów `agy`.
 Do ustawień `agy` dopisuje tylko `statusLine`, a cudzego paska nie nadpisuje.
 
 ### Tokeny AntiGravity w panelu Claude Code

@@ -1,7 +1,7 @@
 // Tokens of the other coding agents on this computer, read from the logs they keep.
 // Pure: which files hold them, how to read a line, how to add up days. `register.tsx` does the reading.
 
-import type { AgentId, Agents } from '../types'
+import type { AgentId, Agents, Mark } from '../types'
 import { dayKey, formatTokens, shiftDay } from './pet.js'
 
 export const AGENTS: readonly { id: AgentId; name: string; emoji: string }[] = [
@@ -9,7 +9,7 @@ export const AGENTS: readonly { id: AgentId; name: string; emoji: string }[] = [
 ]
 
 /** Off until `/pet-agenci wlacz`: nothing of another agent's is read before that. */
-export const NO_AGENTS: Agents = { isOn: false, days: {} }
+export const NO_AGENTS: Agents = { isOn: false, days: {}, logs: {} }
 
 /** How many days are kept and how old a log may be to be read. */
 export const AGENT_DAYS = 30
@@ -19,7 +19,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0)
 
 /** One model response: `id` is the same wherever the response is written, so a copy counts once. */
-export type Spend = { id: string; day: string; used: number }
+export type Spend = { id: string; file: string; step: number; day: string; used: number }
 
 /** AntiGravity keeps one folder per surface (CLI, desktop app, IDE), one log per conversation. */
 export const antigravityRoots = (home: string): string[] =>
@@ -27,10 +27,10 @@ export const antigravityRoots = (home: string): string[] =>
 
 export const antigravityLog = (conversation: string): string => `${conversation}/.system_generated/logs/transcript.jsonl`
 
-function spendOf(id: string, when: unknown, used: number): Spend | undefined {
+function spendOf(file: string, step: unknown, when: unknown, used: number): Spend | undefined {
   const ms = typeof when === 'string' ? Date.parse(when) : Number.NaN
 
-  return Number.isFinite(ms) && used > 0 ? { id, day: dayKey(ms), used } : undefined
+  return typeof step === 'number' && Number.isFinite(ms) && used > 0 ? { id: `${file}#${step}`, file, step, day: dayKey(ms), used } : undefined
 }
 
 /** The responses in a piece of an AntiGravity log. The cache is a field of its own there. */
@@ -45,7 +45,7 @@ export function antigravitySpends(file: string, text: string): Spend[] {
 
     try {
       const row = JSON.parse(line) as Record<string, unknown>
-      const spend = spendOf(`${file}#${String(row.step_index)}`, row.created_at, count(row.input_tokens) + count(row.output_tokens))
+      const spend = spendOf(file, row.step_index, row.created_at, count(row.input_tokens) + count(row.output_tokens))
 
       if (spend !== undefined) {
         out.push(spend)
@@ -67,36 +67,79 @@ export function collect(seen: Map<string, Spend>, spends: readonly Spend[]): voi
   }
 }
 
-export function perDay(seen: ReadonlyMap<string, Spend>): Record<string, number> {
-  const out: Record<string, number> = {}
+/**
+ * Adds one conversation's responses not counted yet to `days`. agy shortens long logs, so what is left of a log
+ * says nothing of the whole: `mark` is the last response counted, which may still have grown.
+ */
+export function countNew(days: Record<string, number>, mark: Mark | undefined, spends: Iterable<Spend>): { days: Record<string, number>; mark: Mark | undefined } {
+  const out = { ...days }
+  let last = mark
 
-  for (const { day, used } of seen.values()) {
-    out[day] = (out[day] ?? 0) + used
+  for (const { step, day, used } of [...spends].sort((a, b) => a.step - b.step)) {
+    const had = last === undefined || step > last.step ? 0 : step === last.step ? last.used : Infinity
+
+    if (used > had) {
+      out[day] = (out[day] ?? 0) + used - had
+      last = { step, day, used }
+    }
   }
 
-  return out
+  return { days: out, mark: last }
 }
 
-/** Takes a reading in. Agents delete old logs, so a day never goes down; the same object when nothing changed. */
-export function mergeAgent(data: Agents, id: AgentId, read: Record<string, number>, today: string): Agents {
+/** Takes in what was read of the logs; the same object when nothing changed. */
+export function mergeAgent(data: Agents, id: AgentId, seen: Iterable<Spend>, today: string): Agents {
   const oldest = shiftDay(today, AGENT_DAYS - 1)
-  const before = data.days[id] ?? {}
-  const after = { ...before }
+  const byLog = new Map<string, Spend[]>()
 
-  for (const [day, used] of Object.entries(read)) {
-    after[day] = Math.max(after[day] ?? 0, used)
+  for (const spend of seen) {
+    const log = byLog.get(spend.file)
+
+    if (log === undefined) {
+      byLog.set(spend.file, [spend])
+    } else {
+      log.push(spend)
+    }
   }
 
-  const kept = Object.fromEntries(Object.entries(after).filter(([day]) => day >= oldest && day <= today))
-  const isSame = Object.keys(kept).length === Object.keys(before).length && Object.entries(kept).every(([day, used]) => before[day] === used)
+  let days = data.days[id] ?? {}
+  const logs = { ...data.logs }
 
-  return isSame ? data : { ...data, days: { ...data.days, [id]: kept } }
+  for (const [file, spends] of byLog) {
+    const counted = countNew(days, logs[file], spends)
+    days = counted.days
+
+    if (counted.mark !== undefined) {
+      logs[file] = counted.mark
+    }
+  }
+
+  const after: Agents = {
+    ...data,
+    days: { ...data.days, [id]: Object.fromEntries(Object.entries(days).filter(([day]) => day >= oldest && day <= today)) },
+    // A log whose last response is this old has nothing in the days kept.
+    logs: Object.fromEntries(Object.entries(logs).filter(([, mark]) => mark.day >= oldest)),
+  }
+
+  return JSON.stringify([after.days[id], after.logs]) === JSON.stringify([data.days[id] ?? {}, data.logs]) ? data : after
 }
 
 /** Whatever the store held, made safe. */
 export function cleanAgents(value: unknown): Agents {
-  const raw = (typeof value === 'object' && value !== null ? value : {}) as { isOn?: unknown; days?: unknown }
-  const stored = (typeof raw.days === 'object' && raw.days !== null ? raw.days : {}) as Record<string, unknown>
+  const raw = (typeof value === 'object' && value !== null ? value : {}) as { isOn?: unknown; days?: unknown; logs?: unknown }
+  const object = (map: unknown) => (typeof map === 'object' && map !== null ? map : {}) as Record<string, unknown>
+  // Days kept without the marks they were counted to would be counted twice: read again instead.
+  const stored = raw.logs === undefined ? {} : object(raw.days)
+  const logs: Agents['logs'] = {}
+
+  for (const [file, value] of Object.entries(object(raw.logs))) {
+    const { step, day, used } = object(value)
+
+    if (typeof step === 'number' && typeof day === 'string' && DAY.test(day) && typeof used === 'number') {
+      logs[file] = { step, day, used }
+    }
+  }
+
   const days: Agents['days'] = {}
 
   for (const { id } of AGENTS) {
@@ -111,7 +154,7 @@ export function cleanAgents(value: unknown): Agents {
     }
   }
 
-  return { isOn: raw.isOn === true, days }
+  return { isOn: raw.isOn === true, days, logs }
 }
 
 export type AgentRow = { id: AgentId; name: string; emoji: string; today: number; week: number }

@@ -37,7 +37,7 @@ async function answer() {
   if ((event.invocationNum ?? 0) !== 0 || !MAYBE.test(event.lastUserInput ?? '')) return PASS
 
   const { change, crabNow, readJson } = await import('./store.mjs')
-  const { agyAnswer, agyPet, agyWords, crabSays } = await import('../hooks/agy.ts')
+  const { agyAnswer, agyPet, agyWords, boardOf, crabSays } = await import('../hooks/agy.ts')
   const { dayKey } = await import('../hooks/pet.ts')
   const words = agyWords(event.lastUserInput)
 
@@ -49,7 +49,7 @@ async function answer() {
   try {
     const { friends, board } = readJson('net.json')
     const crab = crabNow(today)
-    const said = agyPet(crab, words, today, friends ? { name: friends.group, id: friends.id, board: board ?? null } : undefined)
+    const said = agyPet(crab, words, today, friends ? { name: friends.group, id: friends.id, board: boardOf(board, today) } : undefined)
     const { kind, args = '' } = said.run ?? {}
     let { text } = said
 

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { NO_AGENTS, agentRows, antigravitySpends, cleanAgents, collect, mergeAgent, parseAgents, perDay, type Spend } from '../hooks/agents.js'
+import { NO_AGENTS, agentRows, antigravitySpends, cleanAgents, collect, countNew, mergeAgent, parseAgents, type Spend } from '../hooks/agents.js'
 import { shiftDay } from '../hooks/pet.js'
 
 const TODAY = '2026-12-10'
@@ -13,7 +13,9 @@ const reply = (step: number, input: number, output: number, at = AT) =>
 const totals = (...spends: Spend[][]) => {
   const seen = new Map<string, Spend>()
   spends.forEach(s => collect(seen, s))
-  return perDay(seen)
+  const days: Record<string, number> = {}
+  for (const { day, used } of seen.values()) days[day] = (days[day] ?? 0) + used
+  return days
 }
 
 test('AntiGravity: input + output of each response once, by the day in Warsaw', async () => {
@@ -23,13 +25,27 @@ test('AntiGravity: input + output of each response once, by the day in Warsaw', 
   expect(totals(antigravitySpends('a', text), antigravitySpends('b', text))[TODAY]).toBe(240)
 })
 
-test('a kept day never goes down, 30 days are kept, and a bad store is made safe', async () => {
-  const data = mergeAgent(NO_AGENTS, 'antigravity', { [TODAY]: 50, [shiftDay(TODAY, 40)]: 9 }, TODAY)
+const spend = (step: number, used: number, day = TODAY, file = 'a'): Spend => ({ id: `${file}#${step}`, file, step, day, used })
 
-  expect(data.days.antigravity).toEqual({ [TODAY]: 50 })
-  expect(mergeAgent(data, 'antigravity', { [TODAY]: 20 }, TODAY)).toBe(data)
-  expect(agentRows(mergeAgent(data, 'antigravity', { [shiftDay(TODAY, 6)]: 5, [shiftDay(TODAY, 7)]: 7 }, TODAY), TODAY)).toMatchObject([{ id: 'antigravity', today: 50, week: 55 }])
-  expect(cleanAgents({ isOn: 'tak', days: { antigravity: { [TODAY]: 5, zly: 1, '2026-12-09': -2 }, inny: {} } })).toEqual({ isOn: false, days: { antigravity: { [TODAY]: 5 } } })
+test('each response counts once, also after agy shortens the log', async () => {
+  const first = countNew({}, undefined, [spend(3, 50), spend(1, 100)])
+  expect(first).toEqual({ days: { [TODAY]: 150 }, mark: { step: 3, day: TODAY, used: 50 } })
+  expect(countNew(first.days, first.mark, [spend(1, 100), spend(3, 50)])).toEqual(first)
+  // The start of the log is gone; the last response has grown, and a new one came.
+  expect(countNew(first.days, first.mark, [spend(3, 60), spend(5, 7)])).toEqual({ days: { [TODAY]: 167 }, mark: { step: 5, day: TODAY, used: 7 } })
+})
+
+test('every log has its own mark, 30 days are kept, and a bad store is made safe', async () => {
+  const old = shiftDay(TODAY, 40)
+  const data = mergeAgent(NO_AGENTS, 'antigravity', [spend(1, 50), spend(1, 5, shiftDay(TODAY, 6), 'b'), spend(1, 7, shiftDay(TODAY, 7), 'c'), spend(1, 9, old, 'd')], TODAY)
+
+  expect(agentRows(data, TODAY)).toMatchObject([{ id: 'antigravity', today: 50, week: 55 }])
+  expect(Object.keys(data.logs)).toEqual(['a', 'b', 'c'])
+  expect(mergeAgent(data, 'antigravity', [spend(1, 50), spend(1, 9, old, 'd')], TODAY)).toBe(data)
+  expect(mergeAgent(data, 'antigravity', [spend(2, 20)], TODAY).days.antigravity?.[TODAY]).toBe(70)
+  expect(cleanAgents(JSON.parse(JSON.stringify(data)))).toEqual(data)
+  const mark = { step: 1, day: TODAY, used: 5 }
+  expect(cleanAgents({ isOn: 'tak', days: { antigravity: { [TODAY]: 5, zly: 1, '2026-12-09': -2 }, inny: {} }, logs: { a: mark, b: { step: 'x' }, c: null } })).toEqual({ isOn: false, days: { antigravity: { [TODAY]: 5 } }, logs: { a: mark } })
   expect(cleanAgents(undefined)).toEqual(NO_AGENTS)
 })
 
@@ -53,7 +69,10 @@ test('/pet-agenci: nothing is read before it is on; then new lines are added, an
   const plain = (path: unknown) => String(path).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
   const bytes = (text: string) => new TextEncoder().encode(text)
   const log = '/h/.gemini/antigravity-cli/brain/c1/.system_generated/logs/transcript.jsonl'
+  const broken = '/h/.gemini/antigravity-cli/brain/c0/.system_generated/logs/transcript.jsonl'
   const files = new Map<string, string>([
+    // Listed first, and it cannot be read: the next one still is.
+    [broken, `${reply(1, 1000, 0)}\n`],
     [log, `${reply(1, 100, 20)}\n${reply(2, 30, 0).slice(0, 40)}`],
     // The sign-in sits beside the logs' folder: it must never be opened.
     ['/h/.gemini/oauth_creds.json', 'SEKRET-LOGOWANIA'],
@@ -94,6 +113,9 @@ test('/pet-agenci: nothing is read before it is on; then new lines are added, an
   })
   on('fs.read', (_, e) => {
     opened.push(plain(e.path))
+    if (plain(e.path) === broken) {
+      throw new Error('EBUSY')
+    }
     const text = files.get(plain(e.path)) ?? ''
     if (e.as !== 'bytes') {
       return { value: text }
@@ -127,10 +149,20 @@ test('/pet-agenci: nothing is read before it is on; then new lines are added, an
   expect(sent.every(body => !body.includes('157'))).toBe(true)
 
   // Only the log is opened, and no text of it is kept, shown or sent.
-  expect([...new Set(opened)]).toEqual([log])
-  expect(store.get('agents-v1')).toEqual({ isOn: true, days: { antigravity: { [TODAY]: 157 } } })
+  expect([...new Set(opened)]).toEqual([broken, log])
+  expect(store.get('agents-v1')).toMatchObject({ isOn: true, days: { antigravity: { [TODAY]: 157 } } })
   expect(JSON.stringify([...store.values(), sent, first])).not.toContain('SEKRET')
 
+  // Turned off in another session: this one stops reading, too.
+  const on1 = store.get('agents-v1') as object
+  store.set('agents-v1', { ...on1, isOn: false })
+  const reads = opened.length
+  files.set(log, `${files.get(log)}${reply(4, 9, 0)}\n`)
+  await run('pet-agenci', '')
+  expect(opened.length).toBe(reads)
+  expect(await run('pet-agenci', '')).toContain('/pet-agenci wlacz')
+
+  await run('pet-agenci', 'wlacz')
   expect(await run('pet-agenci', 'wylacz')).toContain('wyłączone')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /AntiGravity/ })).toBeFalsy()

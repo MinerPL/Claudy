@@ -5,7 +5,12 @@ import { crabNow, readJson, write } from './store.mjs'
 const { boardText } = await import('../hooks/agy.ts')
 const pet = await import('../hooks/pet.ts')
 
-const save = fields => write('net.json', JSON.stringify({ ...readJson('net.json'), ...fields }))
+/** Changes some fields of net.json; what came from a server only while `isStill` holds, as the person may have left meanwhile. */
+function save(fields, isStill = () => true) {
+  const now = readJson('net.json')
+  if (isStill(now)) write('net.json', JSON.stringify({ ...now, ...fields }))
+}
+
 const auth = ({ token }) => (token === undefined ? {} : { authorization: `Bearer ${token}` })
 const reason = error => (error instanceof Error && /^HTTP /.test(error.message) ? error.message : 'brak połączenia')
 
@@ -15,12 +20,12 @@ async function request(url, options = {}) {
   return reply.text()
 }
 
-/** Sends the last 7 days of tokens, the streak and the record; then fetches the board. */
+/** Sends the streak, the record and the tokens but agy's own; then fetches the board. */
 async function push() {
   const { friends: me } = readJson('net.json')
   if (!me) return
   const today = pet.dayKey(Date.now())
-  const { shared } = crabNow(today)
+  const { ranked } = crabNow(today)
   await request(`${me.url}/score`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...auth(me) },
@@ -29,28 +34,29 @@ async function push() {
       id: me.id,
       nick: me.nick,
       today,
-      days: pet.recentTokens(shared, today),
-      streak: pet.streak(shared, today),
-      best: shared.best,
-      fives: pet.fives(shared),
+      days: pet.recentTokens(ranked, today),
+      streak: pet.streak(ranked, today),
+      best: ranked.best,
+      fives: pet.fives(ranked),
     }),
   })
   const text = await request(`${me.url}/board?group=${encodeURIComponent(me.group)}&today=${today}`, { headers: auth(me) })
-  save({ board: pet.parseBoard(text, Date.now()) })
+  save({ board: pet.parseBoard(text, Date.now()) }, ({ friends }) => friends?.url === me.url && friends.group === me.group && friends.id === me.id)
 }
 
-/** Sends agy's own history under the personal key, then takes the other computers'. */
+/** Sends agy's own history under the personal key, then takes the other computers'. No tokens: Claude Code would pass them on to the leaderboard. */
 async function exchange() {
   const { sync, friends } = readJson('net.json')
   if (!sync) return
   const { own } = crabNow(pet.dayKey(Date.now()))
-  const { limits, tokens = {}, best, earned = {}, maxed = [], fivesOld, foldedUntil } = own
+  const { limits, best, earned = {}, maxed = [], fivesOld, foldedUntil } = own
   await request(`${sync.url}/sync/${sync.key}/${sync.device}`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', ...auth(sync) },
-    body: JSON.stringify({ personId: sync.personId, ...(friends ? { nick: friends.nick } : {}), limits, tokens, best, earned, maxed, fivesOld, foldedUntil }),
+    body: JSON.stringify({ personId: sync.personId, ...(friends ? { nick: friends.nick } : {}), limits, tokens: {}, best, earned, maxed, fivesOld, foldedUntil }),
   })
-  save({ remote: pet.parseDevices(await request(`${sync.url}/sync/${sync.key}`, { headers: auth(sync) }), sync.device) })
+  const remote = pet.parseDevices(await request(`${sync.url}/sync/${sync.key}`, { headers: auth(sync) }), sync.device)
+  save({ remote }, now => now.sync?.key === sync.key)
 }
 
 export async function friendsCommand(args) {
@@ -69,7 +75,7 @@ export async function friendsCommand(args) {
       } catch (error) {
         return `Zapisano grupę „${ask.group}”, ale serwer nie przyjął wyniku (${reason(error)}). Spróbuję po następnej turze.`
       }
-      return `🦀 Dołączono do grupy „${ask.group}” jako ${ask.nick}. Wysyłane są tylko: nick, losowe id, tokeny i seria.\n${boardText(readJson('net.json').board ?? null, readJson('net.json').friends.id)}`
+      return `🦀 Dołączono do grupy „${ask.group}” jako ${ask.nick}. Wysyłane są tylko: nick, losowe id i seria. Tokeny z agy nie wchodzą do rankingu.\n${boardText(readJson('net.json').board ?? null, readJson('net.json').friends.id)}`
     }
     case 'leave':
       save({ friends: null, board: null })
@@ -82,7 +88,7 @@ export async function friendsCommand(args) {
       } catch (error) {
         return `Serwer rankingu nie odpowiada (${reason(error)}).`
       }
-      return `🏆 Ranking „${me.group}” (dziś)\n${boardText(readJson('net.json').board, me.id)}\nKomendy: zaproszenie · odswiez · wyjdz`
+      return `🏆 Ranking „${me.group}” (dziś)\n${boardText(readJson('net.json').board ?? null, me.id)}\nKomendy: zaproszenie · odswiez · wyjdz`
   }
 }
 
@@ -97,7 +103,7 @@ export async function syncCommand(args) {
       return ask.text
     case 'status':
       return sync
-        ? `Synchronizacja włączona (razem z tym: ${1 + Object.keys(remote ?? {}).length}). Kod dla kolejnego: /pet-sync dolacz ${pet.syncInviteOf(sync)} · wyjdz`
+        ? `Synchronizacja włączona (razem z tym: ${1 + Object.keys(remote ?? {}).length}). Kod dla kolejnego: /pet-sync kod · wyjdz`
         : 'Jedna seria w kilku miejscach (komputery, Claude Code i agy): /pet-sync kod w pierwszym, potem /pet-sync dolacz <kod> w drugim. Potrzebny serwer rankingu.'
     case 'leave':
       save({ sync: null, remote: {} })

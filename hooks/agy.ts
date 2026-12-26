@@ -134,8 +134,10 @@ export const isSameLook = (a: PetData, b: PetData): boolean => a.skin === b.skin
 /** `data` wearing what `look` wears. */
 export function wearLook(data: PetData, look: PetData): PetData {
   const { color: _color, character: _character, ...rest } = data
+  const worn = clean({ ...rest, skin: look.skin, color: look.color, character: look.character })
 
-  return clean({ ...rest, skin: look.skin, color: look.color, character: look.character })
+  // A skin unlocked only where it was picked: the color and the character come over, the skin worn here stays.
+  return worn.skin === look.skin ? worn : clean({ ...worn, skin: data.skin })
 }
 
 /** `claude.json`: what Claude Code on this computer shares with agy (`/pet-agy wlacz` there). */
@@ -157,8 +159,8 @@ export type AgyStatus = {
   quota?: Record<string, { remaining_fraction?: unknown; reset_time?: unknown; reset_in_seconds?: unknown; disabled?: unknown } | null> | null
 }
 
-/** One long limit: how much of it was used when `day` began, and at the last look, 0-100. */
-type LongLimit = { day: string; start: number; last: number }
+/** One long limit: how much of it was used when `day` began, and the most seen since, 0-100; `reset` in ms. */
+type LongLimit = { day: string; start: number; last: number; reset?: number }
 
 /** `limits.json`: agy's part of the crab's life, and what it is counted from. */
 export type AgyLimits = { data: PetData; kind?: 'five' | 'week'; long: Record<string, LongLimit> }
@@ -168,10 +170,10 @@ export function parseAgyLimits(text: string): AgyLimits {
   const long: AgyLimits['long'] = {}
 
   for (const [id, value] of Object.entries(typeof raw.long === 'object' && raw.long !== null ? raw.long : {})) {
-    const { day, start, last } = (value ?? {}) as Partial<LongLimit>
+    const { day, start, last, reset } = (value ?? {}) as Partial<LongLimit>
 
     if (typeof day === 'string' && isNumber(start) && isNumber(last)) {
-      long[id] = { day, start, last }
+      long[id] = { day, start, last, ...(isNumber(reset) ? { reset } : {}) }
     }
   }
 
@@ -189,18 +191,50 @@ export const agyLimitsFile = ({ data, kind, long }: AgyLimits): string => {
 const SHORT_S = 6 * 3600
 /** An even share of a weekly limit for one day, in percent of the week. */
 const DAY_SHARE = 100 / 7
+const HOUR_MS = 3_600_000
+
+/**
+ * A long limit after a reading. Several agy sessions report at once, some with an old reading, so less used
+ * means nothing by itself: a limit was renewed only when its reset moved on by a whole period.
+ */
+function nextLong(id: string, was: LongLimit | undefined, used: number, reset: number | undefined, today: string): LongLimit {
+  const at = reset ?? was?.reset
+  const more = at !== undefined ? { reset: at } : {}
+  const moved = reset !== undefined && was?.reset !== undefined ? reset - was.reset : 0
+
+  if (moved > (/week/i.test(id) ? 6 * 24 : 12) * HOUR_MS) {
+    return { day: today, start: 0, last: used, ...more }
+  }
+
+  // The first look, or another account's limit: what today used of it is not known.
+  if (was === undefined || Math.abs(moved) > HOUR_MS) {
+    return { day: today, start: used, last: used, ...more }
+  }
+
+  return { day: today, start: was.day === today ? was.start : was.last, last: Math.max(was.last, used), ...more }
+}
 
 /**
  * A reading of agy's limits. A 5-hour limit counts as Claude's does. An account with a weekly limit alone
  * could never use 80% of it each day, so there the day's goal is its even share, a seventh of the week.
  * The same object when nothing changed.
  */
-export function measureAgy(before: AgyLimits, status: AgyStatus, today: string): AgyLimits {
-  const quotas = Object.entries(status.quota ?? {}).flatMap(([id, q]) =>
-    q !== null && q.disabled !== true && isNumber(q.remaining_fraction)
-      ? [{ id, used: Math.min(100, Math.max(0, (1 - q.remaining_fraction) * 100)), reset: q.reset_time, isShort: !/week/i.test(id) && isNumber(q.reset_in_seconds) && q.reset_in_seconds <= SHORT_S }]
-      : [],
-  )
+export function measureAgy(before: AgyLimits, status: AgyStatus, now: number): AgyLimits {
+  const today = dayKey(now)
+  const quotas = Object.entries(status.quota ?? {}).flatMap(([id, q]) => {
+    if (q === null || q.disabled === true || !isNumber(q.remaining_fraction)) {
+      return []
+    }
+
+    const resetAt = typeof q.reset_time === 'string' ? q.reset_time : undefined
+    const ms = Date.parse(resetAt ?? '')
+    const reset = Number.isFinite(ms) ? ms : undefined
+
+    // Past its reset, a reading tells of a window that is over: an idle session's, perhaps yesterday's.
+    return reset !== undefined && reset <= now
+      ? []
+      : [{ id, used: Math.min(100, Math.max(0, (1 - q.remaining_fraction) * 100)), reset, resetAt, isShort: !/week/i.test(id) && isNumber(q.reset_in_seconds) && q.reset_in_seconds <= SHORT_S }]
+  })
 
   if (quotas.length === 0) {
     return before
@@ -211,8 +245,8 @@ export function measureAgy(before: AgyLimits, status: AgyStatus, today: string):
   if (short.length > 0) {
     let data = before.data
 
-    for (const { used, reset } of short) {
-      data = recordWindow(recordLimit(data, today, Math.floor(used + 1e-6)), windowKey(typeof reset === 'string' ? reset : undefined), used)
+    for (const { used, resetAt } of short) {
+      data = recordWindow(recordLimit(data, today, Math.floor(used + 1e-6)), windowKey(resetAt), used)
     }
 
     return data === before.data && before.kind === 'five' ? before : { ...before, data, kind: 'five' }
@@ -222,17 +256,17 @@ export function measureAgy(before: AgyLimits, status: AgyStatus, today: string):
   let percent = 0
   let isNew = before.kind !== 'week'
 
-  for (const { id, used } of quotas) {
+  for (const { id, used, reset } of quotas) {
     const was = long[id]
-    // The first look cannot tell what today used; less used than before means the limit was renewed.
-    const start = was === undefined ? used : used < was.last - 0.01 ? 0 : was.day === today ? was.start : was.last
+    const next = nextLong(id, was, used, reset, today)
 
-    if (was === undefined || was.day !== today || was.start !== start || Math.abs(was.last - used) > 0.01) {
-      long[id] = { day: today, start, last: used }
+    // The reset jitters by seconds: that alone is not worth a write.
+    if (was === undefined || was.day !== today || was.start !== next.start || Math.abs(was.last - next.last) > 0.01 || Math.abs((was.reset ?? 0) - (next.reset ?? 0)) > 60_000) {
+      long[id] = next
       isNew = true
     }
 
-    percent = Math.max(percent, ((used - start) / DAY_SHARE) * 100)
+    percent = Math.max(percent, ((next.last - next.start) / DAY_SHARE) * 100)
   }
 
   return isNew ? { data: recordLimit(before.data, today, Math.floor(percent + 1e-6)), kind: 'week', long } : before
@@ -248,8 +282,10 @@ export type AgyFiles = { pet: string; limits: string; claude: string; tokens: Re
 export type AgyCrab = {
   /** agy on this computer alone: what the sync sends. */
   own: PetData
-  /** With your other computers (`/pet-sync`): what the leaderboard gets. */
+  /** With your other computers (`/pet-sync`). */
   shared: PetData
+  /** What the leaderboard gets: `shared` without agy's tokens, which weigh differently than Claude's. */
+  ranked: PetData
   /** With Claude Code on this computer too, wearing the looks picked last: what is drawn. */
   shown: PetData
   /** Claude Code's tokens here, when it shares its crab. */
@@ -262,9 +298,10 @@ export function agyCrab(files: AgyFiles, today: string): AgyCrab {
   const { data: counted, kind } = parseAgyLimits(files.limits)
   const own: PetData = { ...pet.data, ...counted, skin: pet.data.skin, tokens: files.tokens }
   const shared = mergeDevices(own, files.remote, today)
+  const ranked = mergeDevices({ ...own, tokens: {} }, files.remote, today)
 
   if (files.claude === '') {
-    return { own, shared, shown: clean(shared), ...(kind !== undefined ? { kind } : {}) }
+    return { own, shared, ranked, shown: clean(shared), ...(kind !== undefined ? { kind } : {}) }
   }
 
   const claude = parseLooks(files.claude)
@@ -276,6 +313,7 @@ export function agyCrab(files: AgyFiles, today: string): AgyCrab {
   return {
     own,
     shared,
+    ranked,
     shown: wearLook(isTest ? { ...both, test: true } : both, claude.lookAt > pet.lookAt ? claude.data : pet.data),
     claudeTokens: theirs,
     ...(kind !== undefined ? { kind } : {}),
@@ -321,23 +359,28 @@ const plain = (word: string): string => word.toLowerCase().normalize('NFD').repl
 
 const tokensText = (name: string, data: PetData, today: string): string => `${name}: dziś ${formatTokens(dayTokens(data, today))} · 7 dni ${formatTokens(weekTokens(data, today))}`
 
+/** The board while it is still of `today`: yesterday's ranks are not today's. */
+export const boardOf = (board: Board | undefined, today: string): Board => (board != null && dayKey(board.at) === today ? board : null)
+
 export const boardText = (board: Board, me: string): string =>
-  board === null || board.today.length === 0
-    ? (board?.error ?? 'jeszcze nikogo dziś')
-    : board.today.slice(0, 10).map((r, i) => `${i + 1}. ${r.nick}${r.id === me ? ' (Ty)' : ''}: ${formatTokens(r.tokens)} · 🔥 ${r.streak}`).join('\n')
+  board === null
+    ? 'jeszcze niepobrany dziś (/pet-znajomi odswiez)'
+    : board.today.length === 0
+      ? (board.error ?? 'jeszcze nikogo dziś')
+      : board.today.slice(0, 10).map((r, i) => `${i + 1}. ${r.nick}${r.id === me ? ' (Ty)' : ''}: ${formatTokens(r.tokens)} · 🔥 ${r.streak}`).join('\n')
 
 /** Today's part of the goal, in the limit this account has. */
 const goalText = ({ shared, kind }: AgyCrab, today: string): string =>
   `${Math.round(shared.limits[today] ?? 0)}/${LIMIT_GOAL}% ${kind === 'five' ? 'limitu 5h' : 'dziennej porcji limitu'}`
 
 function panel(crab: AgyCrab, today: string, group: { name: string; id: string; board: Board } | undefined): string {
-  const { shown, shared, claudeTokens } = crab
+  const { own, shown, shared, claudeTokens } = crab
   const { streak, freezes } = streakInfo(shown, today)
   const lines = [
     `${characterOf(shown) === 'klaudia' ? '🎀 Klaudia' : '🦀 Krab'}, skin ${wornSkin(shown).name}`,
     `🔥 Seria: ${streak} (rekord ${shown.best}) · ❄️ ${freezes}${fives(shared) > 0 ? ` · ⚡ ${fives(shared)}` : ''}`,
     `🎯 Dziś: ${goalText(crab, today)}`,
-    `🪙 ${tokensText('Tokeny agy', shared, today)}`,
+    `🪙 ${tokensText('Tokeny agy', own, today)}`,
     ...(claudeTokens !== undefined ? [`🪙 ${tokensText('Claude Code', claudeTokens, today)}`] : []),
     `🏅 Osiągnięcia: ${Object.keys(shared.earned ?? {}).length}/${ACHIEVEMENTS.length}`,
     ...(group !== undefined ? [`🏆 Ranking „${group.name}” (dziś)`, boardText(group.board, group.id)] : []),
@@ -364,7 +407,7 @@ export function agyWords(input: string): { verb: string; args: string } | undefi
 
 /** Answers a command typed in agy, or says what the script has to do for it. */
 export function agyPet(crab: AgyCrab, { verb, args }: { verb: string; args: string }, today: string, group?: { name: string; id: string; board: Board }): AgyAnswer {
-  const { shown, shared, claudeTokens } = crab
+  const { own, shown, shared, claudeTokens } = crab
   const isKlaudia = characterOf(shown) === 'klaudia'
 
   switch (verb) {
@@ -400,7 +443,7 @@ export function agyPet(crab: AgyCrab, { verb, args }: { verb: string; args: stri
     case 'agenci':
       return {
         text: [
-          `🛸 ${tokensText('AntiGravity', shared, today)}`,
+          `🛸 ${tokensText('AntiGravity', own, today)}`,
           claudeTokens !== undefined ? `🦀 ${tokensText('Claude Code', claudeTokens, today)}` : 'Tokeny Claude Code: wpisz w nim /pet-agy wlacz',
         ].join('\n'),
       }

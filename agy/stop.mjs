@@ -7,7 +7,8 @@ import path from 'node:path'
 try {
   const event = JSON.parse(fs.readFileSync(0, 'utf8'))
   const { change, crabNow, readJson, write } = await import('./store.mjs')
-  const { antigravitySpends, collect, perDay } = await import('../hooks/agents.ts')
+  const { antigravitySpends, collect, countNew } = await import('../hooks/agents.ts')
+  const { boardOf } = await import('../hooks/agy.ts')
   const { dayKey, newAchievements } = await import('../hooks/pet.ts')
   const now = Date.now()
   const today = dayKey(now)
@@ -17,18 +18,16 @@ try {
     collect(seen, antigravitySpends('', fs.readFileSync(event.transcriptPath, 'utf8')))
     const name = `tokens/${event.conversationId}.json`
     const before = readJson(name)
-    const after = perDay(seen)
+    const after = countNew(before.days ?? {}, before.mark, seen.values())
 
-    // agy shortens long logs: a day never goes down.
-    for (const [day, used] of Object.entries(before)) after[day] = Math.max(after[day] ?? 0, used)
-    if (Object.keys(after).length > 0 && JSON.stringify(after) !== JSON.stringify(before)) write(name, JSON.stringify(after))
+    if (after.mark !== undefined && JSON.stringify(after) !== JSON.stringify(before)) write(name, JSON.stringify(after))
   }
 
   const net = readJson('net.json')
-  const top = net.board?.today ?? []
+  const top = boardOf(net.board, today)?.today ?? []
   const { shared } = crabNow(today)
   const isFirstToday = top.length >= 2 && top[0].id === net.friends?.id && top[0].tokens > 0
-  const fresh = newAchievements(shared, { today, isFirstToday, devices: 1 + Object.keys(net.remote ?? {}).length, pets: shared.pets ?? 0 })
+  const fresh = newAchievements(shared, { today, isFirstToday, devices: 1 + (net.sync ? Object.keys(net.remote ?? {}).length : 0), pets: shared.pets ?? 0 })
 
   if (fresh.length > 0) {
     change({

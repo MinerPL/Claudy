@@ -16,7 +16,6 @@ import {
   collect,
   mergeAgent,
   parseAgents,
-  perDay,
   type Spend,
 } from './agents.js'
 import {
@@ -136,13 +135,38 @@ async function load($: EngineInterface): Promise<PetData> {
   return clean({ limits: {}, skin: old?.skin, best: old?.best })
 }
 
-async function save($: EngineInterface, data: PetData): Promise<void> {
-  const isNewLook = !isSameLook(await load($), data)
-  await $.store.set(STORE_KEY, data)
-  await update($, pet, () => data)
-  refreshWindow($)
-  void inAgyQueue(() => writeCrab($, isNewLook)).catch(() => undefined)
-  void award($).catch(() => undefined)
+type Change = { before: PetData; after: PetData }
+let petQueue: Promise<unknown> = Promise.resolve()
+
+/** Changes the stored pet, one change at a time, each from what the last one left: none is written over. */
+function change($: EngineInterface, edit: (own: PetData) => PetData): Promise<Change> {
+  const done = petQueue.then(async () => {
+    const before = await load($)
+    const after = edit(before)
+
+    if (after !== before) {
+      await $.store.set(STORE_KEY, after)
+      await update($, pet, () => after)
+    }
+
+    return { before, after }
+  })
+  petQueue = done.catch(() => undefined)
+
+  return done
+}
+
+/** A change with all that follows from it; nothing when `edit` gives back the same object. */
+async function save($: EngineInterface, edit: (own: PetData) => PetData): Promise<Change> {
+  const { before, after } = await change($, edit)
+
+  if (after !== before) {
+    refreshWindow($)
+    void inAgyQueue(() => writeCrab($, !isSameLook(before, after))).catch(() => undefined)
+    void award($).catch(() => undefined)
+  }
+
+  return { before, after }
 }
 
 /** This computer's data with your other computers' (the same as its own without `/pet-sync`). */
@@ -165,23 +189,19 @@ async function award($: EngineInterface): Promise<void> {
 
   try {
     const today = dayKey(await $.clock.now())
-    const own = await load($)
     const others = await read($, remote)
-    const merged = mergeDevices(own, others, today)
     const me = await read($, friends)
     const top = (await read($, board))?.today ?? []
     const isFirstToday = me !== null && top.length >= 2 && top[0]?.id === me.id && (top[0]?.tokens ?? 0) > 0
-    const fresh = newAchievements(merged, { today, isFirstToday, devices: 1 + Object.keys(others).length, pets: own.pets ?? 0 })
+    let fresh: ReturnType<typeof newAchievements> = []
+    const { after } = await change($, own => {
+      fresh = newAchievements(mergeDevices(own, others, today), { today, isFirstToday, devices: 1 + Object.keys(others).length, pets: own.pets ?? 0 })
+
+      return fresh.length > 0 ? { ...own, earned: { ...own.earned, ...Object.fromEntries(fresh.map(a => [a.id, today])) } } : own
+    })
+    const merged = mergeDevices(after, others, today)
 
     if (fresh.length > 0) {
-      const earned = { ...own.earned }
-
-      for (const a of fresh) {
-        earned[a.id] = today
-      }
-
-      await $.store.set(STORE_KEY, { ...own, earned })
-      await update($, pet, () => ({ ...own, earned }))
       $.ui.toast(
         fresh.length === 1
           ? `🏅 Nowe osiągnięcie: ${fresh[0]!.emoji} ${fresh[0]!.name}`
@@ -246,22 +266,21 @@ async function measure($: EngineInterface, limits: readonly SessionRateLimit[]):
   await update($, window5h, () => ({ percent: reading.percentUsed, resetsAt: reading.resetsAt }))
 
   const today = dayKey(await $.clock.now())
-  // Re-read the store: another session may have recorded meanwhile.
-  const before = await load($)
-  const recorded = recordWindow(recordLimit(before, today, reading.percentUsed), windowKey(reading.resetsAt), reading.percentUsed)
+  const others = await read($, remote)
+  const { before, after } = await save($, own => {
+    const recorded = recordWindow(recordLimit(own, today, reading.percentUsed), windowKey(reading.resetsAt), reading.percentUsed)
 
-  if (recorded === before) {
+    // The record counts the streak your other computers helped build, too.
+    return recorded === own ? own : { ...recorded, best: Math.max(recorded.best, mergeDevices(recorded, others, today).best) }
+  })
+
+  if (after === before) {
     return
   }
 
-  if (fives(recorded) > fives(before)) {
-    $.ui.toast(`⚡ Okno 5h wyciśnięte! Licznik okien: ${fives(mergeDevices(recorded, await read($, remote), today))}`)
+  if (fives(after) > fives(before)) {
+    $.ui.toast(`⚡ Okno 5h wyciśnięte! Licznik okien: ${fives(mergeDevices(after, others, today))}`)
   }
-
-  // The record counts the streak your other computers helped build, too.
-  const others = await read($, remote)
-  const after = { ...recorded, best: Math.max(recorded.best, mergeDevices(recorded, others, today).best) }
-  await save($, after)
 
   if ((before.limits[today] ?? 0) < LIMIT_GOAL && (after.limits[today] ?? 0) >= LIMIT_GOAL) {
     $.ui.toast(`🔥 Limit 5h wyciśnięty! Seria: ${streak(mergeDevices(after, others, today), today)}`)
@@ -338,30 +357,41 @@ async function readAntigravity($: EngineInterface, home: string): Promise<void> 
       const file = await recentFile($, path)
 
       if (file !== undefined && file.size !== readTo.get(path)) {
-        await readLog($, path, file.size)
+        // One unreadable log does not stop the others; it is tried again the next time.
+        await readLog($, path, file.size).catch(() => undefined)
       }
     }
   }
 }
 
+/** What the store holds; when another session turned the reading off, this one stops showing and reading, too. */
+async function storedAgents($: EngineInterface): Promise<Agents> {
+  const stored = cleanAgents(await $.store.get(AGENTS_KEY))
+
+  if (!stored.isOn) {
+    await update($, agents, () => stored)
+  }
+
+  return stored
+}
+
 async function readAgents($: EngineInterface): Promise<void> {
   const home = await homeOf($)
 
-  if (home === undefined) {
+  if (home === undefined || !(await storedAgents($)).isOn) {
     return
   }
 
-  // An unreadable log keeps what was counted before.
   await readAntigravity($, home).catch(() => undefined)
   const today = dayKey(await $.clock.now())
   // Read the store last: another session may have written, or turned this off, meanwhile.
-  const before = cleanAgents(await $.store.get(AGENTS_KEY))
+  const before = await storedAgents($)
 
   if (!before.isOn) {
     return
   }
 
-  const after = AGENTS.reduce((data, { id }) => mergeAgent(data, id, perDay(spends[id]), today), before)
+  const after = AGENTS.reduce((data, { id }) => mergeAgent(data, id, spends[id].values(), today), before)
 
   if (after !== before) {
     await $.store.set(AGENTS_KEY, after)
@@ -452,9 +482,7 @@ async function writeCrab($: EngineInterface, isNewLook: boolean): Promise<void> 
 
   if (there.lookAt > lookAt) {
     lookAt = there.lookAt
-    const data = wearLook(await load($), there.data)
-    await $.store.set(STORE_KEY, data)
-    await update($, pet, () => data)
+    await change($, own => wearLook(own, there.data))
     refreshWindow($)
   }
 
@@ -759,12 +787,13 @@ async function pullSync($: EngineInterface): Promise<number> {
 
     // Skins unlocked by the shared record stay on after clean(), which reads this computer's record.
     const today = dayKey(lastSyncPull)
-    const own = await load($)
-    const best = mergeDevices(own, others, today).best
+    const { before, after } = await save($, own => {
+      const best = mergeDevices(own, others, today).best
 
-    if (best > own.best) {
-      await save($, { ...own, best })
-    } else {
+      return best > own.best ? { ...own, best } : own
+    })
+
+    if (after === before) {
       refreshWindow($)
       void award($).catch(() => undefined)
     }
@@ -855,9 +884,8 @@ async function syncCommand($: EngineInterface, args: string): Promise<string> {
 
       lastSyncPull = await $.clock.now()
       const today = dayKey(lastSyncPull)
-      const own = await load($)
-      const merged = mergeDevices(own, others, today)
-      await save($, { ...own, best: Math.max(own.best, merged.best) })
+      const { after } = await save($, own => ({ ...own, best: Math.max(own.best, mergeDevices(own, others, today).best) }))
+      const merged = mergeDevices(after, others, today)
       lastPush = 0
       pushSoon($)
       await openPane($)
@@ -896,9 +924,8 @@ function react($: EngineInterface, value: Reaction): void {
 
 /** One pet: counted on this computer, with hearts. */
 async function petCrab($: EngineInterface): Promise<void> {
-  const own = await load($)
   react($, 'love')
-  await save($, { ...own, pets: (own.pets ?? 0) + 1 })
+  await save($, own => ({ ...own, pets: (own.pets ?? 0) + 1 }))
 }
 
 // A failed write only costs the animation; it never holds up a tool or a turn.
@@ -1189,7 +1216,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
     await update($, pet, () => EMPTY)
-    await save($, await load($))
+    await save($, own => ({ ...own }))
     await setActivity($, 'idle')
     await $.command.register({ name: 'pet', description: 'Otwórz panel Claudy (/pet okno · /pet zamknij · /pet skin [nazwa] · /pet kolor [nazwa] · /pet postac krab|klaudia)' })
     await $.command.register({ name: 'pet-test', description: 'Claudy: włącz/wyłącz tryb testowy (wszystkie skiny odblokowane)' })
@@ -1227,7 +1254,7 @@ export const register: Register = on => {
       const answer = skinCommand(await load($), rest.join(' '))
       if (answer.wear !== undefined) {
         const wear = answer.wear
-        await save($, { ...(await load($)), skin: wear })
+        await save($, own => ({ ...own, skin: wear }))
       }
       return { text: answer.text }
     }
@@ -1235,8 +1262,8 @@ export const register: Register = on => {
     if (first === 'kolor' || first === 'kolory' || first === 'color' || first === 'colour') {
       const answer = colorCommand(await load($), rest.join(' '))
       if (answer.set !== undefined) {
-        const { color: _old, ...fresh } = await load($)
-        await save($, answer.set === null ? fresh : { ...fresh, color: answer.set })
+        const { set } = answer
+        await save($, ({ color: _old, ...own }) => (set === null ? own : { ...own, color: set }))
       }
       return { text: answer.text }
     }
@@ -1265,7 +1292,7 @@ export const register: Register = on => {
         return { text: `Postać: /pet postac krab · /pet postac klaudia (teraz: ${textsOf(characterOf(await load($))).name})` }
       }
 
-      await save($, { ...(await load($)), character: who })
+      await save($, own => ({ ...own, character: who }))
       await openPane($)
       return { text: who === 'klaudia' ? '🎀 Klaudia: „Hmph. N-nie żebym się cieszyła, że to ja…”' : '🦀 Krab wraca do panelu.' }
     }
@@ -1276,10 +1303,9 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'pet-test' }, async $ => {
-    const before = await load($)
-    const isOn = before.test !== true
     // clean() puts a test-only skin back to Zielony when test mode goes off.
-    await save($, clean({ ...before, test: isOn }))
+    const { after } = await save($, own => clean({ ...own, test: own.test !== true }))
+    const isOn = after.test === true
     await openPane($)
 
     return {
@@ -1374,11 +1400,9 @@ export const register: Register = on => {
     if (usage !== undefined) {
       void (async () => {
         const today = dayKey(await $.clock.now())
-        const before = await load($)
-        const after = addTokens(before, today, usage)
+        const { before, after } = await save($, own => addTokens(own, today, usage))
 
         if (after !== before) {
-          await save($, after)
           pushSoon($)
         }
       })().catch(() => undefined)
@@ -1440,13 +1464,13 @@ export const register: Register = on => {
     const nowText = live === null ? 'brak odczytu (limit widać tylko na subskrypcji)' : `${Math.round(live.percent)}%${resetTime(live.resetsAt)}`
 
     const wear = (id: string) => () => {
-      void load($).then(fresh => save($, { ...fresh, skin: id }))
+      void save($, own => ({ ...own, skin: id }))
     }
     const choose = (id: Character) => () => {
-      void load($).then(fresh => save($, { ...fresh, character: id }))
+      void save($, own => ({ ...own, character: id }))
     }
     const recolor = (id: string | null) => () => {
-      void load($).then(({ color: _old, ...fresh }) => save($, id === null ? fresh : { ...fresh, color: id }))
+      void save($, ({ color: _old, ...own }) => (id === null ? own : { ...own, color: id }))
     }
 
     // The terminal draws no SVG: the crab as animated pixel art, and the figures as text.

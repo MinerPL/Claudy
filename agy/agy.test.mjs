@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -19,9 +20,9 @@ function computer(t) {
     fs.writeFileSync(at(name), typeof value === 'string' ? value : JSON.stringify(value))
   }
   const json = name => JSON.parse(fs.readFileSync(at(name), 'utf8'))
-  const run = (script, input) =>
+  const run = (script, input, ...args) =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [`agy/${script}`], { cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home } })
+      const child = spawn(process.execPath, [`agy/${script}`, ...args], { cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home } })
       let out = ''
       let err = ''
       child.stdout.on('data', d => (out += d))
@@ -72,11 +73,12 @@ test('without Claude Code: the limit makes a streak, the log makes tokens, both 
   const stop = () => c.run('stop.mjs', { conversationId: 'abc-1', transcriptPath: log })
   fs.writeFileSync(log, `${row(1, 100_000)}\n${row(1, 100_000)}\n`)
   assert.equal(await stop(), '{}')
-  assert.deepEqual(c.json('tokens/abc-1.json'), { [today]: 100_005 })
-  // agy may shorten the log.
+  assert.deepEqual(c.json('tokens/abc-1.json').days, { [today]: 100_005 })
+  // agy may shorten the log: what is new still counts, once.
   fs.writeFileSync(log, `${row(9, 10)}\n`)
   await stop()
-  assert.deepEqual(c.json('tokens/abc-1.json'), { [today]: 100_005 })
+  await stop()
+  assert.deepEqual(c.json('tokens/abc-1.json').days, { [today]: 100_020 })
   assert.deepEqual(Object.keys(c.json('pet.json').earned).sort(), ['pierwszy-dzien', 'tokeny-100k'])
   assert.match((await c.line({})).text, /Nowe osiągnięcie/)
 
@@ -188,29 +190,85 @@ test('an open window gets the crab when it changes, and is told to close', async
   assert.match(fs.readFileSync(c.at('window/state.js'), 'utf8'), /"closed":true/)
 })
 
+/** Makes a file unreadable, yet free to be deleted or replaced: as one held by another program for a moment. */
+function lock(name) {
+  if (process.platform !== 'win32') return fs.chmodSync(name, 0)
+  execFileSync('icacls', [name, '/deny', '*S-1-1-0:(RD)'], { stdio: 'ignore' })
+}
+
+test('a file that cannot be read is not deleted or written over', { skip: process.getuid?.() === 0 }, async t => {
+  const c = computer(t)
+  c.put('tokens/x.json', { days: { [today]: 500 } })
+  c.put('net.json', { sync: { url: 'http://127.0.0.1:9', key: 'k', device: 'd', personId: 'p' } })
+  c.put('pet.json', { color: 'blue', pets: 4 })
+  const names = ['tokens/x.json', 'net.json', 'pet.json']
+  const before = names.map(name => {
+    const { size, mtimeMs } = fs.statSync(c.at(name))
+    lock(c.at(name))
+    return { size, mtimeMs }
+  })
+  assert.throws(() => fs.readFileSync(c.at('net.json')))
+  assert.match((await c.line({})).text, /Odpoczywa/)
+  assert.match(await c.pet('/pet poglaszcz'), /nie udało się/)
+  assert.match(await c.pet('/pet-znajomi dolacz http://127.0.0.1:9#g Ola'), /nie udało się/)
+  await c.run('stop.mjs', {})
+  assert.deepEqual(names.map(name => (({ size, mtimeMs }) => ({ size, mtimeMs }))(fs.statSync(c.at(name)))), before)
+})
+
+test('leaving the sync while an answer is on its way: the data stay gone', async t => {
+  const c = computer(t)
+  const device = { personId: 'p', limits: { [today]: 100 }, best: 9, tokens: {}, earned: {} }
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET') await c.pet('/pet-sync wyjdz')
+    res.end(JSON.stringify({ devices: { inny: device } }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  c.put('net.json', { sync: { url: `http://127.0.0.1:${server.address().port}`, key: 'k', device: 'd', personId: 'p' } })
+  await c.run('net.mjs', '', 'send')
+  assert.deepEqual(c.json('net.json').remote, {})
+  assert.equal(c.json('net.json').sync, null)
+  // Left behind by an earlier version: not counted without the sync.
+  c.put('net.json', { sync: null, remote: { inny: device } })
+  assert.match(await c.pet('/pet'), /Seria: 0 \(rekord 0\)/)
+})
+
 test('friends and sync, against the real server', async t => {
   const server = makeServer({ db: openDb(':memory:'), token: 'sekret' })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
   const url = `http://127.0.0.1:${server.address().port}`
   const [a, b] = [computer(t), computer(t)]
-  a.put('tokens/x.json', { [today]: 12_000 })
+  a.put('tokens/x.json', { days: { [today]: 12_000 } })
   a.put('limits.json', { limits: { [today]: 85 }, best: 4 })
   a.put('claude.json', { limits: {}, best: 0, tokens: { [today]: { used: 900_000, cache: 0 } }, lookAt: 1 })
-  b.put('tokens/y.json', { [today]: 3_000 })
+  b.put('tokens/y.json', { days: { [today]: 3_000 } })
 
-  // The nick and the group keep their letters; Claude Code's tokens are not sent by agy.
-  assert.match(await a.pet(`/pet-znajomi dolacz ${url}#Moja-Grupa#sekret Ola`), /Ola \(Ty\): 12 tys\./)
+  // The nick and the group keep their letters; agy's tokens are not sent, nor Claude Code's by agy.
+  assert.match(await a.pet(`/pet-znajomi dolacz ${url}#Moja-Grupa#sekret Ola`), /Ola \(Ty\): 0 · 🔥 1/)
   assert.match(await a.pet('/pet-znajomi zaproszenie'), /#Moja-Grupa#sekret/)
   assert.match(await a.pet('/pet'), /Ranking „Moja-Grupa”[\s\S]*Ola \(Ty\)/)
 
+  // Yesterday's board is not today's.
+  a.put('net.json', { ...a.json('net.json'), board: { ...a.json('net.json').board, at: Date.now() - 86_400_000 } })
+  assert.match(await a.pet('/pet'), /Ranking „Moja-Grupa”[^\n]*\n *jeszcze niepobrany/)
+
   const code = /dolacz (\S+)/.exec(await a.pet('/pet-sync kod'))[1]
+  // The key is a secret: not in the status line, and not in the file its words are kept in.
+  assert.match(await a.pet('/pet-sync'), /włączona/)
+  const { key } = a.json('net.json').sync
+  assert.ok(!(await a.line({})).raw.includes(key) && !fs.readFileSync(a.at('pet.json'), 'utf8').includes(key))
+  if (process.platform !== 'win32') assert.equal(fs.statSync(a.at('net.json')).mode & 0o777, 0o600)
   assert.match(await b.pet(`/pet-sync dolacz ${code}`), /Wspólna seria: 1 \(rekord 4\)/)
-  assert.match(await b.pet(`/pet-znajomi dolacz ${url}#Moja-Grupa#sekret Ola`), /^[^\n]*\n1\. Ola \(Ty\): 15 tys\.[^\n]*$/)
+  assert.match(await b.pet(`/pet-znajomi dolacz ${url}#Moja-Grupa#sekret Ola`), /^[^\n]*\n1\. Ola \(Ty\): 0 [^\n]*$/)
+  // Nor do agy's tokens reach the sync: Claude Code would add them to the leaderboard.
+  assert.deepEqual(Object.values(b.json('net.json').remote).map(d => d.tokens), [{}])
+  // What Claude Code sends there itself does count.
+  const { sync } = b.json('net.json')
+  await fetch(`${url}/sync/${key}/00000000000000cc`, { method: 'PUT', headers: { 'content-type': 'application/json', authorization: 'Bearer sekret' }, body: JSON.stringify({ personId: sync.personId, limits: {}, tokens: { [today]: { used: 20_000, cache: 0 } }, best: 0, earned: {}, maxed: [] }) })
 
   // After a turn it goes out by itself, and the turn does not wait for it.
   b.put('net.json', { ...b.json('net.json'), sentAt: 0 })
-  b.put('tokens/y.json', { [today]: 8_000 })
   await b.run('stop.mjs', {})
   for (let i = 0; i < 50 && b.json('net.json').board.today[0].tokens !== 20_000; i += 1) await new Promise(r => setTimeout(r, 100))
   assert.equal(b.json('net.json').board.today[0].tokens, 20_000)
