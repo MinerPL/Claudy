@@ -241,7 +241,7 @@ osiągnięcia i ranking. **Claude Code nie jest potrzebny.**
 2. Uruchom `agy` i wpisz `/pet` (w menu: `/claudy:pet`). Odpowiedź `🦀 Krab zamieszkał w agy` znaczy, że gotowe.
 3. Uruchom `agy` od nowa. Krab stoi pod polem wpisywania.
 
-**Aktualizacja:** ta sama komenda co w kroku 1. **Odinstalowanie:** `/pet-agy wylacz` w `agy`, potem `agy plugin uninstall claudy`.
+**Aktualizacja:** zamknij wszystkie okna `agy` i wpisz tę samą komendę co w kroku 1. **Odinstalowanie:** `/pet-agy wylacz` w `agy`, potem `agy plugin uninstall claudy`.
 Seria i ustawienia zostają w `~/.claudy`.
 
 | Komenda w `agy` | Co robi |
