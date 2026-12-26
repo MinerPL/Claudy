@@ -156,7 +156,7 @@ async function save($: EngineInterface, data: PetData): Promise<void> {
   await $.store.set(STORE_KEY, data)
   await update($, pet, () => data)
   refreshWindow($)
-  void writeCrab($, isNewLook).catch(() => undefined)
+  void inAgyQueue(() => writeCrab($, isNewLook)).catch(() => undefined)
   void award($).catch(() => undefined)
 }
 
@@ -437,6 +437,15 @@ async function agentsCommand($: EngineInterface, args: string): Promise<string> 
 // ---- the crab in the AntiGravity terminal (`/pet-agy`), drawn by agy/statusline.mjs ----
 
 const AGY_KEY = 'agy-v1'
+let agyQueue: Promise<unknown> = Promise.resolve()
+
+/** One change of agy's files at a time: a copy still running must not bring back what `wylacz` removes. */
+function inAgyQueue<T>(work: () => Promise<T>): Promise<T> {
+  const done = agyQueue.then(work)
+  agyQueue = done.catch(() => undefined)
+
+  return done
+}
 
 async function homeOf($: EngineInterface): Promise<string | undefined> {
   return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || undefined
@@ -560,11 +569,11 @@ async function agyCommandRun($: EngineInterface, args: string): Promise<string> 
   }
 
   if (ask === 'on') {
-    return turnAgyOn($, home)
+    return inAgyQueue(() => turnAgyOn($, home))
   }
 
   if (ask === 'off') {
-    return turnAgyOff($, home)
+    return inAgyQueue(() => turnAgyOff($, home))
   }
 
   return (await $.store.get(AGY_KEY)) === true
@@ -1277,7 +1286,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'pet-sync', description: 'Claudy: ta sama seria na kilku komputerach (kod · dolacz <kod> · wyjdz)' })
     await $.command.register({ name: 'pet-agenci', description: 'Claudy: tokeny AntiGravity (wlacz · wylacz)' })
     await $.command.register({ name: 'pet-agy', description: 'Claudy: krab w terminalu AntiGravity (wlacz · wylacz)' })
-    void refreshAgy($).catch(() => undefined)
+    void inAgyQueue(() => refreshAgy($)).catch(() => undefined)
     const savedAgents = cleanAgents(await $.store.get(AGENTS_KEY))
     await update($, agents, () => savedAgents)
     scanAgentsSoon($)

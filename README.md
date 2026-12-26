@@ -47,6 +47,9 @@ W aplikacji desktopowej (tam `/plugin` nie działa): **+** obok pola wiadomości
 
 Do rankingu idą tylko nick, tokeny i seria, nic więcej.
 
+**4. Krab także w AntiGravity (`agy`)**, jeśli go używasz: w sesji Claude Code wpisz `/pet-agy wlacz` i uruchom `agy` od nowa.
+Krok po kroku: [Krab w terminalu `agy`](#krab-w-terminalu-agy).
+
 **Aktualizacja:** `claude plugin update crab-pet`, potem `/reload-plugins` w sesji (albo nowa sesja).
 
 ## 📖 Poradnik: ranking ze znajomymi i kilka urządzeń
@@ -240,15 +243,30 @@ Domyślnie wyłączone. Samo `/pet-agenci` odświeża i pokazuje liczby, `/pet-a
 
 ### Krab w terminalu `agy`
 
-`/pet-agy wlacz` w Claude Code, potem uruchom `agy` od nowa: krab (albo popiersie Klaudii) stoi pod polem wpisywania,
-w tym samym skinie i kolorze, z serią, zajętością kontekstu i limitem agy. Claude nie musi być potem otwarty.
+Krab (albo popiersie Klaudii) stoi pod polem wpisywania w `agy`, w tym samym skinie i kolorze co w Claude Code,
+z serią, zajętością kontekstu i limitem agy.
+
+**Potrzebne:** Claude Code, [Node](https://nodejs.org) 22.18+ (albo 23.6+; sprawdź: `node --version`) i `agy` uruchomione choć raz.
+
+1. Zainstaluj Claudy w Claude Code ([szybki start](#-dla-znajomych-szybki-start)) i otwórz nową sesję `claude`.
+2. Wpisz w niej:
+   ```
+   /pet-agy wlacz
+   ```
+   Odpowiedź `🦀 Krab zamieszkał w agy` znaczy, że gotowe.
+3. Zamknij `agy` i uruchom od nowa. Krab stoi pod polem wpisywania. Claude nie musi być już otwarty.
+4. Wpisz w `agy` `/pet` i wybierz komendę z menu.
+
+**Wyłączenie:** `/pet-agy wylacz` w Claude Code. Zrób to przed odinstalowaniem Claudy.
+
+**Nie widać kraba?** Sprawdź, czy `agy` było uruchomione od nowa, a potem wpisz `/pet-agy wlacz` jeszcze raz: powie, czego brakuje.
 
 - Reaguje na stan agy: myśli, używa narzędzia, sprawdza, czeka na zgodę, błąd. Rusza się, gdy agy odświeża pasek, więc w spoczynku stoi.
-- Potrzebny Node 22.18+ (albo 23.6+). W terminalu węższym niż 68 kolumn jest sama linia tekstu.
+- W terminalu węższym niż 68 kolumn jest sama linia tekstu.
 - W menu `/` agy są `/pet`, `/pet-skin`, `/pet-kolor`, `/pet-klaudia`, `/pet-krab` i `/pet-poglaszcz` (z przedrostkiem `claudy:`), np. `/pet-kolor niebieski`. Odpowiada hook, zanim ruszy model, więc nie zużywa to tokenów, a odpowiedź pojawia się w rozmowie (z ikoną ⚠, bo inaczej agy nie pokazuje tekstu z hooka) i krótko obok kraba.
   Wygląd wybrany w agy przechodzi do Claude Code i odwrotnie. Okienko, ranking i synchronizacja zostają w Claude Code.
 - Komenda dopisuje `statusLine` do `~/.gemini/antigravity-cli/settings.json`, dodaje plugin `~/.gemini/config/plugins/claudy` i kopiuje skrypty do `~/.claudy`.
-  Cudzego paska nie nadpisuje. `/pet-agy wylacz` cofa wszystko. Zrób to przed odinstalowaniem Claudy.
+  Cudzego paska nie nadpisuje. `/pet-agy wylacz` cofa wszystko.
 - agy podaje paskowi także adres e-mail konta, a hookowi ostatnią wiadomość. Skrypty nie używają e-maila, z wiadomości patrzą tylko, czy zaczyna się od `/pet`,
   zapisują tylko `~/.claudy/crab.json` (wygląd i seria) i nie łączą się z siecią.
 - Działa w terminalu; aplikacja i IDE AntiGravity nie mają takiego paska.

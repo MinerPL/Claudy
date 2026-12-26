@@ -29,6 +29,7 @@ test('/pet-agy installs the script and the crab, keeps it current, and takes eve
   const store = new Map<string, unknown>()
   const settings = '/h/.gemini/antigravity-cli/settings.json'
   const files = new Map<string, string>([[settings, '{"model":"x"}']])
+  const later = (globalThis as unknown as { setTimeout: (f: () => void, ms: number) => void }).setTimeout
   const plain = (path: unknown) => String(path).replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/h\/)/, '')
 
   on('command.register', () => ({ value: { command: 'pet' } }))
@@ -47,7 +48,8 @@ test('/pet-agy installs the script and the crab, keeps it current, and takes eve
   on('process.run', () => ({ value: { exitCode: 0, stdout: 'v24.1.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('fs.exists', (_, e) => ({ value: files.has(plain(e.path)) }))
   on('fs.read', (_, e) => ({ value: files.get(plain(e.path)) ?? `kopia ${plain(e.path).split('/').slice(-2).join('/')}` }))
-  on('fs.write', (_, e) => {
+  on('fs.write', async (_, e) => {
+    await new Promise<void>(resolve => later(resolve, 1))
     files.set(plain(e.path), e.text)
     return { value: undefined }
   })
@@ -69,7 +71,6 @@ test('/pet-agy installs the script and the crab, keeps it current, and takes eve
   }
 
   await run('pet', 'postac klaudia')
-  const later = (globalThis as unknown as { setTimeout: (f: () => void, ms: number) => void }).setTimeout
   await new Promise<void>(resolve => later(resolve, 50))
   expect(JSON.parse(files.get('/h/.claudy/crab.json')!)).toMatchObject({ character: 'klaudia', skin: 'classic' })
 
@@ -93,7 +94,10 @@ test('/pet-agy installs the script and the crab, keeps it current, and takes eve
   expect(own().character).toBe('klaudia')
   expect(JSON.parse(files.get(crab)!).character).toBe('klaudia')
 
+  // Turned off while a session that just started still copies the files: none may come back.
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   expect(await run('pet-agy', 'wylacz')).toContain('wyprowadził')
+  await settled()
   expect(JSON.parse(files.get(settings)!)).toEqual({ model: 'x' })
   expect([...files.keys()]).toEqual([settings])
 })
