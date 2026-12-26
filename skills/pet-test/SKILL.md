@@ -1,10 +1,11 @@
 ---
-name: pet
-description: "Krab: seria, tokeny, ranking i lista komend"
+name: pet-test
+description: "Tryb testowy: wszystkie skiny odblokowane"
 disable-model-invocation: true
+user-invocable: false
 ---
 
-# pet
+# pet-test
 
 Claudy's own hook answers this command before the model is called. If you are reading this, the hook did not run:
 say only that Claudy needs Node 22.18 or newer (nodejs.org) on the PATH, and that agy has to be restarted after installing it. Run nothing.

@@ -1,10 +1,11 @@
 ---
-name: pet-skin
-description: "Skiny kraba: lista, a z nazwą zmiana"
+name: pet-kolor
+description: "Kolory kraba: lista, a z nazwą zmiana"
 disable-model-invocation: true
+user-invocable: false
 ---
 
-# pet-skin
+# pet-kolor
 
 Claudy's own hook answers this command before the model is called. If you are reading this, the hook did not run:
 say only that Claudy needs Node 22.18 or newer (nodejs.org) on the PATH, and that agy has to be restarted after installing it. Run nothing.

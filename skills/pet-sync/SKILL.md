@@ -1,10 +1,11 @@
 ---
-name: pet-agenci
-description: "Tokeny: agy i Claude Code"
+name: pet-sync
+description: "Ta sama seria na kilku komputerach (kod · dolacz <kod> · wyjdz)"
 disable-model-invocation: true
+user-invocable: false
 ---
 
-# pet-agenci
+# pet-sync
 
 Claudy's own hook answers this command before the model is called. If you are reading this, the hook did not run:
 say only that Claudy needs Node 22.18 or newer (nodejs.org) on the PATH, and that agy has to be restarted after installing it. Run nothing.

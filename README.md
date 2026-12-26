@@ -290,7 +290,7 @@ hooks/klaudia.ts             Klaudia: rysunek SVG, miny (tsun/dere) i pozy rąk
 hooks/raster.ts              mały rasteryzer SVG → piksele (Klaudia w terminalu, z wygładzaniem)
 hooks/agents.ts              tokeny innych agentów: gdzie są logi i jak je czytać
 hooks/agy.ts                 Claudy dla agy: rysunek, teksty, komendy i liczenie limitów
-plugin.json, hooks.json      Claudy jako plugin agy (komendy w agy/skills)
+plugin.json, hooks.json      Claudy jako plugin agy (komendy w skills/, ukryte w Claude Code)
 agy/*.mjs                    skrypty dla agy (Node): pasek, /pet, tokeny po turze, sieć, okienko
 hooks/window.ts              okienko na pulpicie: strona, state.js, komendy otwarcia na Mac/Linux/Windows
 .claude-plugin/marketplace.json  repo jako marketplace: /plugin install crab-pet --marketplace PiotrekPWP25/Claudy
