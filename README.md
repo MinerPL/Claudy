@@ -42,6 +42,8 @@ W aplikacji desktopowej (tam `/plugin` nie działa): **+** obok pola wiadomości
 | `/pet-znajomi zaproszenie` | daje linię do wysłania kolejnej osobie |
 | `/pet-sync kod` | wysyła Twoją serię na serwer i daje kod dla drugiego komputera |
 | `/pet-sync dolacz <kod>` | na drugim komputerze: pobiera serię i od tej pory liczy ją wspólnie |
+| `/pet-agenci wlacz` | pokazuje też tokeny AntiGravity (`wylacz` wyłącza) |
+| `/pet-agy wlacz` | krab także w terminalu AntiGravity (`wylacz` wyłącza) |
 
 Do rankingu idą tylko nick, tokeny i seria, nic więcej.
 
@@ -223,6 +225,36 @@ Synchronizacja co 5 minut i po każdej turze (najwyżej raz na minutę). `/pet-s
 Zmieniasz sposób instalacji (np. z folderu na marketplace)? Najpierw `/pet-sync kod`: wtedy seria jest też na serwerze
 i w razie czego wróci przez `/pet-sync dolacz`.
 
+## 🛸 Inni agenci: AntiGravity
+
+`/pet-agenci wlacz` dodaje do panelu linię z tokenami AntiGravity z tego komputera: dziś i 7 dni.
+Domyślnie wyłączone. Samo `/pet-agenci` odświeża i pokazuje liczby, `/pet-agenci wylacz` wyłącza.
+
+- To tylko podgląd: **seria, osiągnięcia, `/pet-sync` i ranking dalej liczą samego Claude'a.**
+- Liczy się input + output bez odczytów z cache, tak jak u Claude'a. Trzymane jest ostatnie 30 dni.
+- Claudy czyta logi rozmów, które AntiGravity samo zapisuje, i zachowuje z nich tylko liczbę tokenów na dzień. Treści rozmów nie zapisuje, plików logowania nie dotyka i niczego z tego nie wysyła.
+  | Agent | Skąd |
+  |---|---|
+  | AntiGravity (CLI, aplikacja, IDE) | `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` |
+- Starsze wersje AntiGravity nie zapisywały tokenów w logach, więc tamtych rozmów nie widać.
+
+### Krab w terminalu `agy`
+
+`/pet-agy wlacz` w Claude Code, potem uruchom `agy` od nowa: krab (albo popiersie Klaudii) stoi pod polem wpisywania,
+w tym samym skinie i kolorze, z serią, zajętością kontekstu i limitem agy. Claude nie musi być potem otwarty.
+
+- Reaguje na stan agy: myśli, używa narzędzia, sprawdza, czeka na zgodę, błąd. Rusza się, gdy agy odświeża pasek, więc w spoczynku stoi.
+- Potrzebny Node 22.18+ (albo 23.6+). W terminalu węższym niż 68 kolumn jest sama linia tekstu.
+- W menu `/` agy są `/pet`, `/pet-skin`, `/pet-kolor`, `/pet-klaudia`, `/pet-krab` i `/pet-poglaszcz` (z przedrostkiem `claudy:`), np. `/pet-kolor niebieski`. Odpowiada hook, zanim ruszy model, więc nie zużywa to tokenów, a odpowiedź pojawia się w rozmowie (z ikoną ⚠, bo inaczej agy nie pokazuje tekstu z hooka) i krótko obok kraba.
+  Wygląd wybrany w agy przechodzi do Claude Code i odwrotnie. Okienko, ranking i synchronizacja zostają w Claude Code.
+- Komenda dopisuje `statusLine` do `~/.gemini/antigravity-cli/settings.json`, dodaje plugin `~/.gemini/config/plugins/claudy` i kopiuje skrypty do `~/.claudy`.
+  Cudzego paska nie nadpisuje. `/pet-agy wylacz` cofa wszystko. Zrób to przed odinstalowaniem Claudy.
+- agy podaje paskowi także adres e-mail konta, a hookowi ostatnią wiadomość. Skrypty nie używają e-maila, z wiadomości patrzą tylko, czy zaczyna się od `/pet`,
+  zapisują tylko `~/.claudy/crab.json` (wygląd i seria) i nie łączą się z siecią.
+- Działa w terminalu; aplikacja i IDE AntiGravity nie mają takiego paska.
+
+Nowy agent to wpis w `AGENTS` i funkcja czytająca jego log w `hooks/agents.ts`.
+
 ## Struktura
 
 ```
@@ -233,6 +265,10 @@ hooks/pet.ts                 logika serii, nastroju, skórek, tokenów i rysunki
 hooks/pixel.ts               krab i Klaudia jako pixel-art dla terminala (Raster, półbloki ▀)
 hooks/klaudia.ts             Klaudia: rysunek SVG, miny (tsun/dere) i pozy rąk
 hooks/raster.ts              mały rasteryzer SVG → piksele (Klaudia w terminalu, z wygładzaniem)
+hooks/agents.ts              tokeny innych agentów: gdzie są logi i jak je czytać
+hooks/agy.ts                 krab dla agy: rysunek, tekst i zmiana ustawień agy
+agy/statusline.mjs           skrypt paska statusu agy (Node)
+agy/pet.mjs                  /pet w agy: hook, który odpowiada przed modelem (Node)
 hooks/window.ts              okienko na pulpicie: strona, state.js, komendy otwarcia na Mac/Linux/Windows
 .claude-plugin/marketplace.json  repo jako marketplace: /plugin install crab-pet --marketplace PiotrekPWP25/Claudy
 docs/vtuber-research.md      research: anime VTuber zamiast kraba (modele, licencje, biblioteki)
@@ -240,6 +276,7 @@ tests/pet.test.tsx           testy moda
 types/index.d.ts             typy PetData, Activity, LimitWindow, Friends, Board
 server/server.mjs            kod serwera rankingu (Node 22+, SQLite, zero zależności)
 server/server.test.mjs       testy serwera (node --test)
+agy/agy.test.mjs             testy skryptów agy (node --test)
 server/public/index.html     strona z rankingiem pod adresem serwera (dziś, tydzień, historia, CSV)
 server/Dockerfile, docker-compose.yml
 ```

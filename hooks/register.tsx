@@ -1,7 +1,39 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
-import type { Activity, Board, BoardView, Character, Friends, LimitWindow, PetData, Reaction, Remote, SyncConfig } from '../types'
+import type { Activity, AgentId, Agents, Board, BoardView, Character, Friends, LimitWindow, PetData, Reaction, Remote, SyncConfig } from '../types'
+import {
+  AGY_COMMANDS,
+  AGY_FILES,
+  addStatusLine,
+  agyCommand,
+  agyFolder,
+  agyPlugin,
+  agyPluginFiles,
+  agySettings,
+  canNodeRun,
+  crabFile,
+  isSameLook,
+  parseCrab,
+  removeStatusLine,
+  wearLook,
+} from './agy.js'
+import {
+  AGENTS,
+  AGENT_MAX_AGE_MS,
+  NO_AGENTS,
+  agentRows,
+  agentText,
+  antigravityLog,
+  antigravityRoots,
+  antigravitySpends,
+  cleanAgents,
+  collect,
+  mergeAgent,
+  parseAgents,
+  perDay,
+  type Spend,
+} from './agents.js'
 import {
   ACHIEVEMENTS,
   CHARACTERS,
@@ -62,6 +94,8 @@ import { WINDOWS_BROWSERS, fileUrl, launchers, stateJs, windowHtml, type Platfor
 // the leaderboard (`/pet-znajomi dolacz`: a nick, a random id and the numbers) and
 // the streak sync between your own computers (`/pet-sync`: the limit history,
 // tokens, record and achievements, under a personal random key).
+// The other agents' logs are read only after `/pet-agenci wlacz`, for their token
+// counts and dates alone; those stay on this computer.
 
 const PANE = 'crab-pet'
 // v2: the streak is counted from the 5-hour limit, not from finished turns.
@@ -75,6 +109,8 @@ const view = atom({ plugin: 'crab-pet', key: 'view' } as const, 'today' as Board
 const remote = atom({ plugin: 'crab-pet', key: 'remote' } as const, {} as Remote)
 const sync = atom({ plugin: 'crab-pet', key: 'sync' } as const, null as SyncConfig)
 const reaction = atom({ plugin: 'crab-pet', key: 'reaction' } as const, 'none' as Reaction)
+
+const agents = atom({ plugin: 'crab-pet', key: 'agents' } as const, NO_AGENTS)
 
 const MOOD_TEXT = {
   happy: `Najedzony, limit 5h wyciśnięty!`,
@@ -116,9 +152,11 @@ async function load($: EngineInterface): Promise<PetData> {
 }
 
 async function save($: EngineInterface, data: PetData): Promise<void> {
+  const isNewLook = !isSameLook(await load($), data)
   await $.store.set(STORE_KEY, data)
   await update($, pet, () => data)
   refreshWindow($)
+  void writeCrab($, isNewLook).catch(() => undefined)
   void award($).catch(() => undefined)
 }
 
@@ -251,6 +289,287 @@ async function measure($: EngineInterface, limits: readonly SessionRateLimit[]):
   }
 
   pushSoon($)
+}
+
+// ---- the other agents' tokens (`/pet-agenci`), parsed by hooks/agents.ts ----
+
+const AGENTS_KEY = 'agents-v1'
+const SCAN_EVERY_MS = 60_000
+const READ_MAX = 4 * 1024 * 1024
+let lastScan = 0
+let scanning: Promise<void> | undefined
+// What this session has read: each response once, and how far into each log.
+const spends: Record<AgentId, Map<string, Spend>> = { antigravity: new Map() }
+const readTo = new Map<string, number>()
+
+/** The folders in `path`; none when it is not there. */
+async function foldersIn($: EngineInterface, path: string): Promise<string[]> {
+  const entries = await $.fs.list(path).catch(() => [])
+
+  return entries.filter(e => e.kind === 'dir').map(e => `${path}/${e.name}`)
+}
+
+/** A file's figures when it is there and new enough to matter. */
+async function recentFile($: EngineInterface, path: string): Promise<{ size: number; mtimeMs: number } | undefined> {
+  const stat = await $.fs.stat(path).catch(() => undefined)
+
+  return stat?.kind === 'file' && (await $.clock.now()) - stat.mtimeMs < AGENT_MAX_AGE_MS ? stat : undefined
+}
+
+/** Reads what a log gained since the last time, whole lines only. */
+async function readLog($: EngineInterface, path: string, size: number): Promise<void> {
+  let at = readTo.get(path) ?? 0
+
+  if (size < at) {
+    at = 0
+  }
+
+  while (at < size) {
+    const { base64 } = await $.fs.read(path, { as: 'bytes', offset: at, length: Math.min(READ_MAX, size - at) })
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+    const end = bytes.lastIndexOf(10) + 1
+
+    if (end === 0) {
+      // The last line is still being written, unless one line alone fills the whole read: then skip past it.
+      if (bytes.length < READ_MAX) {
+        break
+      }
+
+      at += bytes.length
+      continue
+    }
+
+    collect(spends.antigravity, antigravitySpends(path, new TextDecoder().decode(bytes.subarray(0, end))))
+    at += end
+  }
+
+  readTo.set(path, at)
+}
+
+async function readAntigravity($: EngineInterface, home: string): Promise<void> {
+  for (const root of antigravityRoots(home)) {
+    for (const conversation of await foldersIn($, root)) {
+      const path = antigravityLog(conversation)
+      const file = await recentFile($, path)
+
+      if (file !== undefined && file.size !== readTo.get(path)) {
+        await readLog($, path, file.size)
+      }
+    }
+  }
+}
+
+async function readAgents($: EngineInterface): Promise<void> {
+  const home = await homeOf($)
+
+  if (home === undefined) {
+    return
+  }
+
+  // An unreadable log keeps what was counted before.
+  await readAntigravity($, home).catch(() => undefined)
+  const today = dayKey(await $.clock.now())
+  // Read the store last: another session may have written, or turned this off, meanwhile.
+  const before = cleanAgents(await $.store.get(AGENTS_KEY))
+
+  if (!before.isOn) {
+    return
+  }
+
+  const after = AGENTS.reduce((data, { id }) => mergeAgent(data, id, perDay(spends[id]), today), before)
+
+  if (after !== before) {
+    await $.store.set(AGENTS_KEY, after)
+  }
+
+  await update($, agents, () => after)
+}
+
+/** Reads the logs now; a caller that comes meanwhile waits for the same reading. */
+function scanAgents($: EngineInterface): Promise<void> {
+  scanning ??= readAgents($).finally(() => {
+    scanning = undefined
+  })
+
+  return scanning
+}
+
+/** Reads the logs when it is on and the last reading is over a minute old; never waits or fails. */
+function scanAgentsSoon($: EngineInterface): void {
+  void (async () => {
+    const now = await $.clock.now()
+
+    if ((await read($, agents)).isOn && now - lastScan >= SCAN_EVERY_MS) {
+      lastScan = now
+      await scanAgents($)
+    }
+  })().catch(() => undefined)
+}
+
+async function agentsCommand($: EngineInterface, args: string): Promise<string> {
+  const ask = parseAgents(args)
+
+  if (ask.kind === 'error') {
+    return ask.text
+  }
+
+  if (ask.kind !== 'show') {
+    const chosen = { ...cleanAgents(await $.store.get(AGENTS_KEY)), isOn: ask.kind === 'on' }
+    await $.store.set(AGENTS_KEY, chosen)
+    await update($, agents, () => chosen)
+  }
+
+  if (!(await read($, agents)).isOn) {
+    return ask.kind === 'off'
+      ? 'Tokeny innych agentów wyłączone. /pet-agenci wlacz włączy je ponownie.'
+      : `Claudy może pokazywać też tokeny z: ${AGENTS.map(a => a.name).join(', ')}. Czyta wtedy ich logi na tym komputerze i niczego nie wysyła. Włącz: /pet-agenci wlacz`
+  }
+
+  await scanAgents($)
+  const rows = agentRows(await read($, agents), dayKey(await $.clock.now()))
+
+  return [
+    ...(rows.length > 0 ? rows.map(agentText) : [`Nie znalazłem tokenów z ostatnich 30 dni (${AGENTS.map(a => a.name).join(', ')}).`]),
+    'Do serii i rankingu liczy się tylko Claude. Wyłącz: /pet-agenci wylacz',
+  ].join('\n')
+}
+
+// ---- the crab in the AntiGravity terminal (`/pet-agy`), drawn by agy/statusline.mjs ----
+
+const AGY_KEY = 'agy-v1'
+
+async function homeOf($: EngineInterface): Promise<string | undefined> {
+  return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || undefined
+}
+
+/**
+ * Keeps the crab in agy the same as here: skin, color, character and the limits its streak comes from.
+ * Looks picked in agy since the last time are taken over first, unless new ones were just picked here.
+ */
+async function writeCrab($: EngineInterface, isNewLook: boolean): Promise<void> {
+  const home = (await $.store.get(AGY_KEY)) === true ? await homeOf($) : undefined
+
+  if (home === undefined) {
+    return
+  }
+
+  const path = `${agyFolder(home)}/crab.json`
+  const there = parseCrab(await $.fs.read(path).catch(() => ''))
+
+  if (there.changed && !isNewLook) {
+    const data = wearLook(await load($), there.data)
+    await $.store.set(STORE_KEY, data)
+    await update($, pet, () => data)
+    refreshWindow($)
+  }
+
+  await $.fs.write(path, crabFile(await shown($, dayKey(await $.clock.now())), { lovedAt: there.lovedAt, say: there.say, saidAt: there.saidAt }))
+}
+
+/** Copies the script out of the plugin's folder, whose path changes with every version. */
+async function copyAgyFiles($: EngineInterface, home: string): Promise<void> {
+  for (const file of AGY_FILES) {
+    await $.fs.write(`${agyFolder(home)}/${file}`, await $.fs.read(`${$.plugin.root}/${file}`))
+  }
+
+  // agy's plugin with its `/pet` command, which runs the files above.
+  for (const [file, text] of Object.entries(agyPluginFiles(agyFolder(home)))) {
+    await $.fs.write(`${agyPlugin(home)}/${file}`, text)
+  }
+}
+
+/** After an update of the plugin the crab in agy gets the new drawing too. */
+async function refreshAgy($: EngineInterface): Promise<void> {
+  const home = (await $.store.get(AGY_KEY)) === true ? await homeOf($) : undefined
+
+  if (home !== undefined) {
+    await copyAgyFiles($, home)
+  }
+}
+
+async function turnAgyOn($: EngineInterface, home: string): Promise<string> {
+  const settings = agySettings(home)
+
+  if (!(await $.fs.exists(settings))) {
+    return 'Nie znalazłem ustawień agy (~/.gemini/antigravity-cli/settings.json). Uruchom raz agy i spróbuj ponownie.'
+  }
+
+  const node = await $.process.run(['node', '--version']).catch(() => undefined)
+
+  if (!canNodeRun(node?.stdout ?? '')) {
+    return 'Krab w agy potrzebuje Node 22.18+ albo 23.6+ (nodejs.org).'
+  }
+
+  const edit = addStatusLine(await $.fs.read(settings), agyCommand(agyFolder(home)))
+
+  if (edit.text === undefined) {
+    return edit.error ?? ''
+  }
+
+  // The settings go last: agy never points at a script that is not there.
+  await copyAgyFiles($, home)
+  await $.store.set(AGY_KEY, true)
+  await writeCrab($, true)
+  await $.fs.write(settings, edit.text)
+
+  return '🦀 Krab zamieszkał w agy. Uruchom agy od nowa, a pojawi się pod polem wpisywania. Tam też działa /pet. Wyłącz: /pet-agy wylacz'
+}
+
+async function turnAgyOff($: EngineInterface, home: string): Promise<string> {
+  const settings = agySettings(home)
+
+  if (await $.fs.exists(settings)) {
+    const edit = removeStatusLine(await $.fs.read(settings))
+
+    if (edit.error !== undefined) {
+      return edit.error
+    }
+
+    if (edit.text !== undefined) {
+      await $.fs.write(settings, edit.text)
+    }
+  }
+
+  await $.store.set(AGY_KEY, false)
+
+  const plugin = agyPlugin(home)
+  const folder = agyFolder(home)
+  // Files first, then the folders they leave empty; one with anything else in it stays.
+  const names = [
+    ...Object.keys(agyPluginFiles(folder)).map(file => `${plugin}/${file}`),
+    ...AGY_COMMANDS.map(c => `${plugin}/skills/${c.name}`),
+    `${plugin}/skills`,
+    plugin,
+    ...[...AGY_FILES, 'crab.json', 'agy', 'hooks'].map(file => `${folder}/${file}`),
+    folder,
+  ]
+
+  for (const name of names) {
+    await $.fs.remove(name).catch(() => undefined)
+  }
+
+  return 'Krab wyprowadził się z agy.'
+}
+
+async function agyCommandRun($: EngineInterface, args: string): Promise<string> {
+  const ask = parseAgents(args).kind
+  const home = await homeOf($)
+
+  if (home === undefined) {
+    return 'Nie znam Twojego folderu domowego (HOME), więc nie znajdę ustawień agy.'
+  }
+
+  if (ask === 'on') {
+    return turnAgyOn($, home)
+  }
+
+  if (ask === 'off') {
+    return turnAgyOff($, home)
+  }
+
+  return (await $.store.get(AGY_KEY)) === true
+    ? 'Krab mieszka w agy. Wyłącz: /pet-agy wylacz'
+    : 'Krab może mieszkać też w terminalu AntiGravity (agy), pod polem wpisywania. Włącz: /pet-agy wlacz'
 }
 
 // ---- the friends' leaderboard ----
@@ -956,6 +1275,12 @@ export const register: Register = on => {
     await $.command.register({ name: 'pet-test', description: 'Claudy: włącz/wyłącz tryb testowy (wszystkie skiny odblokowane)' })
     await $.command.register({ name: 'pet-znajomi', description: 'Claudy: ranking znajomych (dolacz <url>#<grupa> <nick> · zaproszenie · odswiez · wyjdz)' })
     await $.command.register({ name: 'pet-sync', description: 'Claudy: ta sama seria na kilku komputerach (kod · dolacz <kod> · wyjdz)' })
+    await $.command.register({ name: 'pet-agenci', description: 'Claudy: tokeny AntiGravity (wlacz · wylacz)' })
+    await $.command.register({ name: 'pet-agy', description: 'Claudy: krab w terminalu AntiGravity (wlacz · wylacz)' })
+    void refreshAgy($).catch(() => undefined)
+    const savedAgents = cleanAgents(await $.store.get(AGENTS_KEY))
+    await update($, agents, () => savedAgents)
+    scanAgentsSoon($)
     const me = await loadFriends($)
     await update($, friends, () => me)
     const config = await loadSync($)
@@ -1047,6 +1372,10 @@ export const register: Register = on => {
 
   on('command.run', { command: 'pet-znajomi' }, async ($, e) => ({ text: await friendsCommand($, e.args) }))
 
+  on('command.run', { command: 'pet-agenci' }, async ($, e) => ({ text: await agentsCommand($, e.args) }))
+
+  on('command.run', { command: 'pet-agy' }, async ($, e) => ({ text: await agyCommandRun($, e.args) }))
+
   on('command.run', { command: 'pet-sync' }, async ($, e) => ({ text: await syncCommand($, e.args) }))
 
   // The engine pushes the usage figures after each turn and when a window moves.
@@ -1117,6 +1446,7 @@ export const register: Register = on => {
 
     if (e.agentId === undefined) {
       settle($, 'idle')
+      scanAgentsSoon($)
     }
 
     // Every turn's tokens, the main thread's and each subagent's (each reports its own).
@@ -1152,6 +1482,8 @@ export const register: Register = on => {
     const react = await read($, reaction)
     const now = await $.clock.now()
     const today = dayKey(now)
+    const agentData = await read($, agents)
+    const agentList = agentData.isOn ? agentRows(agentData, today) : []
     // Everything below reads your computers together (just this one without /pet-sync).
     const data = mergeDevices(await read($, pet), others, today)
     const info = streakInfo(data, today)
@@ -1164,6 +1496,10 @@ export const register: Register = on => {
 
     if (me !== null) {
       pullIfStale($, ranks, now)
+    }
+
+    if (agentData.isOn) {
+      scanAgentsSoon($)
     }
 
     if (config !== null) {
@@ -1204,7 +1540,7 @@ export const register: Register = on => {
       const limitLine = `Limit 5h teraz: ${nowText}. Dziś max ${todayMax}/${LIMIT_GOAL}%. ${texts.mood[feeling]}`
       // The lines of text under the picture (a long one wraps), and one row spare.
       const textRows =
-        7 + (paneColumns !== undefined ? Math.ceil(limitLine.length / paneColumns) - 1 : 1) + (me !== null ? 1 + Math.min(5, ranks?.today.length ?? 0) : 0)
+        7 + (paneColumns !== undefined ? Math.ceil(limitLine.length / paneColumns) - 1 : 1) + (me !== null ? 1 + Math.min(5, ranks?.today.length ?? 0) : 0) + agentList.length
       paneRows = typeof bodyRows === 'number' && bodyRows > textRows + 10 ? bodyRows - textRows : undefined
       const picture = petRaster(skin, feeling, doing, frame, react, who, paneColumns, paneRows)
       animate($)
@@ -1216,6 +1552,7 @@ export const register: Register = on => {
           <Text>🔥 Seria dzienna: {days} dni (rekord {data.best}) · ❄️ {info.freezes}/{FREEZE_MAX} · ⚡ Okna 5h: {fiveCount}</Text>
           <Text dimColor>{limitLine}</Text>
           <Text dimColor>🪙 {tokensText}</Text>
+          {agentList.map(a => <Text key={`agent-${a.id}`} dimColor>{agentText(a)}</Text>)}
           {me !== null && <Text bold>🏆 Ranking „{me.group}” (dziś)</Text>}
           {me !== null && (ranks?.today ?? []).slice(0, 5).map((r, i) => <Text key={r.id}>{rowText(r, i)}</Text>)}
           <Text dimColor>🏅 Osiągnięcia: {earnedCount}/{ACHIEVEMENTS.length}{config !== null ? ` · 💻 ${computers} komputery` : ''}</Text>
@@ -1269,6 +1606,14 @@ export const register: Register = on => {
           <Text>🪙 {tokensText}</Text>
           <Text dimColor>input + output; cache dziś osobno: {formatTokens(cacheToday)}</Text>
         </Box>
+
+        {agentList.length > 0 && (
+          <Box flexDirection="column" gap={0}>
+            <Text bold>Inni agenci</Text>
+            {agentList.map(a => <Text key={`agent-${a.id}`}>{agentText(a)}</Text>)}
+            <Text dimColor>Tylko podgląd: do serii i rankingu liczy się Claude.</Text>
+          </Box>
+        )}
 
         <Box flexDirection="column" gap={1}>
           <Text bold>🏆 Znajomi{me !== null ? ` · grupa „${me.group}”` : ''}</Text>
