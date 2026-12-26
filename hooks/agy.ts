@@ -1,22 +1,49 @@
-// The crab in the AntiGravity terminal (`agy`): its status line runs agy/statusline.mjs, and `/pet` there
-// is answered by agy/pet.mjs. Pure: the picture, the texts, agy's settings and plugin. No `$`, no Node.
+// Claudy as a plugin of the AntiGravity terminal (`agy`), which needs no Claude Code: plugin.json and hooks.json
+// at the root, the scripts in agy/. Here is the pure part: the picture, the texts, the limits, agy's settings.
+// No `$`, no Node.
 
-import type { Activity, PetData, Reaction } from '../types'
-import { ACTIVITY_TEXT, characterOf, clean, colorCommand, dayKey, mood, parseCharacter, skinCommand, streakInfo, wornSkin } from './pet.js'
+import type { Activity, Board, DeviceData, PetData, Reaction, TokenDay } from '../types'
+import {
+  ACHIEVEMENTS,
+  ACTIVITY_TEXT,
+  LIMIT_GOAL,
+  characterOf,
+  clean,
+  cleanFives,
+  colorCommand,
+  dayKey,
+  dayTokens,
+  fives,
+  formatTokens,
+  mergeDevices,
+  mood,
+  parseCharacter,
+  recordLimit,
+  recordWindow,
+  skinCommand,
+  streakInfo,
+  weekTokens,
+  windowKey,
+  wornSkin,
+} from './pet.js'
 import { WIDTH, crabPixels, klaudiaPixels, klaudiaPlacement } from './pixel.js'
 
-/** What the script needs beside itself, in the same folders as here. */
-export const AGY_FILES = ['agy/statusline.mjs', 'agy/pet.mjs', 'agy/ts.mjs', 'hooks/agy.ts', 'hooks/pet.ts', 'hooks/pixel.ts', 'hooks/klaudia.ts', 'hooks/raster.ts'] as const
-
-export const agySettings = (home: string): string => `${home}/.gemini/antigravity-cli/settings.json`
+/** Where agy installs the plugin, and where Claudy keeps its files for agy. */
+export const agyPlugin = (home: string): string => `${home}/.gemini/config/plugins/claudy`
 export const agyFolder = (home: string): string => `${home}/.claudy`
+export const agySettings = (home: string): string => `${home}/.gemini/antigravity-cli/settings.json`
+
+export const AGY_INSTALL = 'agy plugin install https://github.com/PiotrekPWP25/Claudy'
+
+const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
 // ---- agy's settings ----
 
-const SCRIPT = '.claudy/agy/statusline.mjs'
+/** Our status line, wherever the plugin is installed. */
+const OURS = /claudy.*[\\/]agy[\\/]statusline\.mjs/i
 
-export function agyCommand(folder: string, script = 'statusline.mjs'): string {
-  const path = `${folder}/agy/${script}`.replace(/\\/g, '/')
+export function agyCommand(script: string): string {
+  const path = script.replace(/\\/g, '/')
 
   return /\s/.test(path) ? `node "${path}"` : `node ${path}`
 }
@@ -41,7 +68,7 @@ const commandOf = (settings: Record<string, unknown>): string => {
 
 const UNREADABLE = 'Nie umiem odczytać ustawień agy (settings.json), więc niczego w nich nie zmieniam.'
 
-/** The settings with the crab's status line; someone else's status line is never replaced. */
+/** The settings with the crab's status line; no text when it is there already. Someone else's is never replaced. */
 export function addStatusLine(text: string, command: string): SettingsEdit {
   const settings = parseSettings(text)
 
@@ -51,7 +78,11 @@ export function addStatusLine(text: string, command: string): SettingsEdit {
 
   const present = commandOf(settings)
 
-  if (present !== '' && !present.includes(SCRIPT)) {
+  if (present === command) {
+    return {}
+  }
+
+  if (present !== '' && !OURS.test(present)) {
     return { error: 'agy ma już własny pasek statusu, więc go nie nadpisuję. Usuń go w agy (/statusline delete) i spróbuj ponownie.' }
   }
 
@@ -66,7 +97,7 @@ export function removeStatusLine(text: string): SettingsEdit {
     return { error: UNREADABLE }
   }
 
-  if (!commandOf(settings).includes(SCRIPT)) {
+  if (!OURS.test(commandOf(settings))) {
     return {}
   }
 
@@ -75,45 +106,27 @@ export function removeStatusLine(text: string): SettingsEdit {
   return { text: `${JSON.stringify(rest, null, 2)}\n` }
 }
 
-/** The script is TypeScript run by Node itself: 22.18, or 23.6 and up. */
-export function canNodeRun(version: string): boolean {
-  const [, major = '0', minor = '0'] = /^v?(\d+)\.(\d+)/.exec(version.trim()) ?? []
-  const [a, b] = [Number(major), Number(minor)]
+// ---- the files both sides read ----
 
-  return a > 23 || (a === 23 && b >= 6) || (a === 22 && b >= 18)
-}
+/** The looks in a file and when they were picked: of agy's and Claude's, the later one is worn. */
+export type Looks = { data: PetData; lookAt: number }
 
-// ---- crab.json: the crab both sides share ----
-
-/**
- * What the crab outside Claude needs to know: its looks and the limit history its streak is counted from.
- * `changed`: the looks were picked in agy and Claude has not taken them over yet. `lovedAt`: last petted in agy.
- * `say`, `saidAt`: what the crab says about the last `/pet` in agy.
- */
-export const crabFile = (data: PetData, marks: { changed?: boolean; lovedAt?: number; say?: string; saidAt?: number } = {}): string => {
-  const { limits, skin, best, color, character, test } = data
-
-  return JSON.stringify({ limits, skin, best, color, character, test, ...marks })
-}
-
-export type CrabFile = { data: PetData; changed: boolean; lovedAt: number; say: string; saidAt: number }
-
-export function parseCrab(text: string): CrabFile {
-  let raw: { changed?: unknown; lovedAt?: unknown; say?: unknown; saidAt?: unknown } | null = null
-
+const readJson = (text: string): Record<string, unknown> => {
   try {
-    raw = JSON.parse(text)
-  } catch {
-    // Missing or half-written: a plain crab.
-  }
+    const json: unknown = JSON.parse(text)
 
-  return {
-    data: clean(raw),
-    changed: raw?.changed === true,
-    lovedAt: isNumber(raw?.lovedAt) ? raw.lovedAt : 0,
-    say: typeof raw?.say === 'string' ? raw.say : '',
-    saidAt: isNumber(raw?.saidAt) ? raw.saidAt : 0,
+    return typeof json === 'object' && json !== null && !Array.isArray(json) ? (json as Record<string, unknown>) : {}
+  } catch {
+    // Missing or damaged: as good as empty.
+    return {}
   }
+}
+
+export function parseLooks(text: string): Looks {
+  const raw = readJson(text)
+
+  // Whether the skin is unlocked is up to the reader, who knows the whole record.
+  return { data: clean({ ...raw, best: Number.MAX_SAFE_INTEGER }), lookAt: isNumber(raw.lookAt) ? raw.lookAt : 0 }
 }
 
 export const isSameLook = (a: PetData, b: PetData): boolean => a.skin === b.skin && a.color === b.color && characterOf(a) === characterOf(b)
@@ -125,91 +138,290 @@ export function wearLook(data: PetData, look: PetData): PetData {
   return clean({ ...rest, skin: look.skin, color: look.color, character: look.character })
 }
 
-// ---- `/pet` in agy ----
+/** `claude.json`: what Claude Code on this computer shares with agy (`/pet-agy wlacz` there). */
+export const claudeFile = (data: PetData, lookAt: number): string => {
+  const { limits, skin, best, color, character, test, tokens } = data
 
-export const agyPlugin = (home: string): string => `${home}/.gemini/config/plugins/claudy`
+  return JSON.stringify({ limits, skin, best, color, character, test, tokens, lookAt })
+}
+
+// ---- the limits agy reports ----
+
+/** The part of agy's status line input Claudy looks at. The rest (the account's email, paths, titles) is not read. */
+export type AgyStatus = {
+  agent_state?: unknown
+  cycle_mode?: unknown
+  tool_confirmation_pending?: unknown
+  terminal_width?: unknown
+  context_window?: { used_percentage?: unknown } | null
+  quota?: Record<string, { remaining_fraction?: unknown; reset_time?: unknown; reset_in_seconds?: unknown; disabled?: unknown } | null> | null
+}
+
+/** One long limit: how much of it was used when `day` began, and at the last look, 0-100. */
+type LongLimit = { day: string; start: number; last: number }
+
+/** `limits.json`: agy's part of the crab's life, and what it is counted from. */
+export type AgyLimits = { data: PetData; kind?: 'five' | 'week'; long: Record<string, LongLimit> }
+
+export function parseAgyLimits(text: string): AgyLimits {
+  const raw = readJson(text)
+  const long: AgyLimits['long'] = {}
+
+  for (const [id, value] of Object.entries(typeof raw.long === 'object' && raw.long !== null ? raw.long : {})) {
+    const { day, start, last } = (value ?? {}) as Partial<LongLimit>
+
+    if (typeof day === 'string' && isNumber(start) && isNumber(last)) {
+      long[id] = { day, start, last }
+    }
+  }
+
+  const { limits, best } = clean(raw)
+
+  return { data: { limits, best, skin: 'classic', ...cleanFives(raw) }, long, ...(raw.kind === 'five' || raw.kind === 'week' ? { kind: raw.kind } : {}) }
+}
+
+export const agyLimitsFile = ({ data, kind, long }: AgyLimits): string => {
+  const { limits, best, maxed, fivesOld, foldedUntil } = data
+
+  return JSON.stringify({ limits, best, maxed, fivesOld, foldedUntil, kind, long })
+}
+
+const SHORT_S = 6 * 3600
+/** An even share of a weekly limit for one day, in percent of the week. */
+const DAY_SHARE = 100 / 7
 
 /**
- * The commands in agy's `/` menu. The menu completes names alone, not the words after them,
- * so what is picked most has a name of its own; `does` is the same thing said as `/pet …`.
+ * A reading of agy's limits. A 5-hour limit counts as Claude's does. An account with a weekly limit alone
+ * could never use 80% of it each day, so there the day's goal is its even share, a seventh of the week.
+ * The same object when nothing changed.
+ */
+export function measureAgy(before: AgyLimits, status: AgyStatus, today: string): AgyLimits {
+  const quotas = Object.entries(status.quota ?? {}).flatMap(([id, q]) =>
+    q !== null && q.disabled !== true && isNumber(q.remaining_fraction)
+      ? [{ id, used: Math.min(100, Math.max(0, (1 - q.remaining_fraction) * 100)), reset: q.reset_time, isShort: !/week/i.test(id) && isNumber(q.reset_in_seconds) && q.reset_in_seconds <= SHORT_S }]
+      : [],
+  )
+
+  if (quotas.length === 0) {
+    return before
+  }
+
+  const short = quotas.filter(q => q.isShort)
+
+  if (short.length > 0) {
+    let data = before.data
+
+    for (const { used, reset } of short) {
+      data = recordWindow(recordLimit(data, today, Math.floor(used + 1e-6)), windowKey(typeof reset === 'string' ? reset : undefined), used)
+    }
+
+    return data === before.data && before.kind === 'five' ? before : { ...before, data, kind: 'five' }
+  }
+
+  const long = { ...before.long }
+  let percent = 0
+  let isNew = before.kind !== 'week'
+
+  for (const { id, used } of quotas) {
+    const was = long[id]
+    // The first look cannot tell what today used; less used than before means the limit was renewed.
+    const start = was === undefined ? used : used < was.last - 0.01 ? 0 : was.day === today ? was.start : was.last
+
+    if (was === undefined || was.day !== today || was.start !== start || Math.abs(was.last - used) > 0.01) {
+      long[id] = { day: today, start, last: used }
+      isNew = true
+    }
+
+    percent = Math.max(percent, ((used - start) / DAY_SHARE) * 100)
+  }
+
+  return isNew ? { data: recordLimit(before.data, today, Math.floor(percent + 1e-6)), kind: 'week', long } : before
+}
+
+// ---- everything together ----
+
+const NO_DEVICE = 'claude'
+
+/** What the scripts read from `~/.claudy`. */
+export type AgyFiles = { pet: string; limits: string; claude: string; tokens: Record<string, TokenDay>; remote: Record<string, DeviceData> }
+
+export type AgyCrab = {
+  /** agy on this computer alone: what the sync sends. */
+  own: PetData
+  /** With your other computers (`/pet-sync`): what the leaderboard gets. */
+  shared: PetData
+  /** With Claude Code on this computer too, wearing the looks picked last: what is drawn. */
+  shown: PetData
+  /** Claude Code's tokens here, when it shares its crab. */
+  claudeTokens?: PetData
+  kind?: 'five' | 'week'
+}
+
+export function agyCrab(files: AgyFiles, today: string): AgyCrab {
+  const pet = parseLooks(files.pet)
+  const { data: counted, kind } = parseAgyLimits(files.limits)
+  const own: PetData = { ...pet.data, ...counted, skin: pet.data.skin, tokens: files.tokens }
+  const shared = mergeDevices(own, files.remote, today)
+
+  if (files.claude === '') {
+    return { own, shared, shown: clean(shared), ...(kind !== undefined ? { kind } : {}) }
+  }
+
+  const claude = parseLooks(files.claude)
+  const theirs = clean({ ...readJson(files.claude), skin: 'classic' })
+  const device: DeviceData = { personId: '', limits: theirs.limits, best: theirs.best, tokens: {}, earned: {} }
+  const both = mergeDevices(shared, { [NO_DEVICE]: device }, today)
+  const isTest = own.test === true || theirs.test === true
+
+  return {
+    own,
+    shared,
+    shown: wearLook(isTest ? { ...both, test: true } : both, claude.lookAt > pet.lookAt ? claude.data : pet.data),
+    claudeTokens: theirs,
+    ...(kind !== undefined ? { kind } : {}),
+  }
+}
+
+// ---- the commands in agy ----
+
+/**
+ * The commands in agy's `/` menu, each a file in agy/skills. The menu completes names alone, not the words
+ * after them, so what is picked most has a name of its own; `does` is the same thing said as `/pet …`.
  */
 export const AGY_COMMANDS: readonly { name: string; does: string; hint: string }[] = [
-  { name: 'pet', does: '', hint: 'Krab: seria i lista komend' },
+  { name: 'pet', does: '', hint: 'Krab: seria, tokeny, ranking i lista komend' },
+  { name: 'pet-okno', does: 'okno', hint: 'Krab w okienku na pulpicie' },
+  { name: 'pet-zamknij', does: 'zamknij', hint: 'Zamknij okienko kraba' },
   { name: 'pet-skin', does: 'skin', hint: 'Skiny kraba: lista, a z nazwą zmiana' },
   { name: 'pet-kolor', does: 'kolor', hint: 'Kolory kraba: lista, a z nazwą zmiana' },
   { name: 'pet-klaudia', does: 'postac klaudia', hint: 'Klaudia zamiast kraba' },
   { name: 'pet-krab', does: 'postac krab', hint: 'Krab zamiast Klaudii' },
   { name: 'pet-poglaszcz', does: 'poglaszcz', hint: 'Pogłaszcz kraba' },
+  { name: 'pet-osiagniecia', does: 'osiagniecia', hint: 'Osiągnięcia: zdobyte i do zdobycia' },
+  { name: 'pet-znajomi', does: 'znajomi', hint: 'Ranking znajomych (dolacz <serwer>#<grupa> <nick> · zaproszenie · odswiez · wyjdz)' },
+  { name: 'pet-sync', does: 'sync', hint: 'Ta sama seria na kilku komputerach (kod · dolacz <kod> · wyjdz)' },
+  { name: 'pet-agenci', does: 'agenci', hint: 'Tokeny: agy i Claude Code' },
+  { name: 'pet-test', does: 'test', hint: 'Tryb testowy: wszystkie skiny odblokowane' },
+  { name: 'pet-agy', does: 'agy', hint: 'Krab pod polem wpisywania (wlacz · wylacz)' },
 ]
 
-// A skill gives the command its name; the hook answers it before the model runs, so the model need not know it.
-const skillFile = ({ name, hint }: { name: string; hint: string }): string => `---
-name: ${name}
-description: ${JSON.stringify(hint)}
-disable-model-invocation: true
----
+const HELP = '/pet skin · kolor · postac krab|klaudia · poglaszcz · okno · zamknij · osiagniecia · znajomi · sync · agenci · test · agy wlacz|wylacz'
 
-# ${name}
+/** What a command leaves for the script to do: change `pet.json`, or something outside it. */
+export type AgyAnswer = {
+  text: string
+  look?: Partial<Pick<PetData, 'skin' | 'color' | 'character'>>
+  isPetted?: boolean
+  test?: boolean
+  run?: { kind: 'open' | 'close' | 'friends' | 'sync' | 'agy'; args: string }
+}
 
-Claudy's own hook answers this command before the model is called. If you are reading this, the hook did not run:
-say only that Claudy's hook is not working and that \`/pet-agy wlacz\` in Claude Code reinstalls it. Run nothing.
-`
+const plain = (word: string): string => word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l')
 
-/** The plugin that gives agy the `/pet` commands: a skill for each name, and the hook that answers them. */
-export const agyPluginFiles = (folder: string): Record<string, string> => ({
-  'plugin.json': `${JSON.stringify({ name: 'claudy', repository: 'https://github.com/PiotrekPWP25/Claudy' }, null, 2)}\n`,
-  'hooks.json': `${JSON.stringify({ pet: { PreInvocation: [{ type: 'command', command: agyCommand(folder, 'pet.mjs'), timeout: 5 }] } }, null, 2)}\n`,
-  ...Object.fromEntries(AGY_COMMANDS.map(c => [`skills/${c.name}/SKILL.md`, skillFile(c)])),
-})
+const tokensText = (name: string, data: PetData, today: string): string => `${name}: dziś ${formatTokens(dayTokens(data, today))} · 7 dni ${formatTokens(weekTokens(data, today))}`
 
-const HELP = '/pet skin [nazwa] · /pet kolor [nazwa] · /pet postac krab|klaudia · /pet poglaszcz'
+export const boardText = (board: Board, me: string): string =>
+  board === null || board.today.length === 0
+    ? (board?.error ?? 'jeszcze nikogo dziś')
+    : board.today.slice(0, 10).map((r, i) => `${i + 1}. ${r.nick}${r.id === me ? ' (Ty)' : ''}: ${formatTokens(r.tokens)} · 🔥 ${r.streak}`).join('\n')
 
-/** Answers `/pet …` typed in agy: the text, and the crab's new looks when they change. */
-export function agyPet(data: PetData, input: string, today: string): { text: string; data?: PetData; isPetted?: boolean } {
-  const [command = '', ...words] = input.trim().toLowerCase().split(/\s+/)
-  const known = AGY_COMMANDS.find(c => c.name === command.replace(/^\/(claudy:)?/, ''))
-  const [verb = '', ...rest] = [...(known?.does.split(' ') ?? []), ...words].filter(w => w !== '')
-  const word = rest.join(' ')
+/** Today's part of the goal, in the limit this account has. */
+const goalText = ({ shared, kind }: AgyCrab, today: string): string =>
+  `${Math.round(shared.limits[today] ?? 0)}/${LIMIT_GOAL}% ${kind === 'five' ? 'limitu 5h' : 'dziennej porcji limitu'}`
+
+function panel(crab: AgyCrab, today: string, group: { name: string; id: string; board: Board } | undefined): string {
+  const { shown, shared, claudeTokens } = crab
+  const { streak, freezes } = streakInfo(shown, today)
+  const lines = [
+    `${characterOf(shown) === 'klaudia' ? '🎀 Klaudia' : '🦀 Krab'}, skin ${wornSkin(shown).name}`,
+    `🔥 Seria: ${streak} (rekord ${shown.best}) · ❄️ ${freezes}${fives(shared) > 0 ? ` · ⚡ ${fives(shared)}` : ''}`,
+    `🎯 Dziś: ${goalText(crab, today)}`,
+    `🪙 ${tokensText('Tokeny agy', shared, today)}`,
+    ...(claudeTokens !== undefined ? [`🪙 ${tokensText('Claude Code', claudeTokens, today)}`] : []),
+    `🏅 Osiągnięcia: ${Object.keys(shared.earned ?? {}).length}/${ACHIEVEMENTS.length}`,
+    ...(group !== undefined ? [`🏆 Ranking „${group.name}” (dziś)`, boardText(group.board, group.id)] : []),
+    HELP,
+  ]
+
+  return lines.join('\n')
+}
+
+/** The command and its words when a message is ours: `/pet …`, `/pet-skin …`, or as agy's menu writes it, `/claudy:pet …`. */
+export function agyWords(input: string): { verb: string; args: string } | undefined {
+  const [, name = '', rest = ''] = /^\s*\/(?:claudy:)?(pet(?:-[a-z]+)?)(?:\s+([\s\S]*))?$/i.exec(input) ?? []
+  const known = AGY_COMMANDS.find(c => c.name === name.toLowerCase())
 
   if (known === undefined) {
-    return { text: `${command} to komenda z Claude Code. W agy działa: ${HELP}` }
+    return undefined
   }
 
-  switch (verb) {
-    case '': {
-      const { streak, freezes } = streakInfo(data, today)
-      const name = characterOf(data) === 'klaudia' ? '🎀 Klaudia' : '🦀 Krab'
+  const [, verb = '', args = ''] = /^(\S*)\s*([\s\S]*)$/.exec(`${known.does} ${rest}`.trim()) ?? []
 
-      return { text: `${name}, skin ${wornSkin(data).name}\n🔥 Seria: ${streak} (rekord ${data.best}) · ❄️ ${freezes}\n${HELP}` }
-    }
+  // Only the verb is lowered: a group's name and a nick keep their letters.
+  return { verb: plain(verb), args: args.trim() }
+}
+
+/** Answers a command typed in agy, or says what the script has to do for it. */
+export function agyPet(crab: AgyCrab, { verb, args }: { verb: string; args: string }, today: string, group?: { name: string; id: string; board: Board }): AgyAnswer {
+  const { shown, shared, claudeTokens } = crab
+  const isKlaudia = characterOf(shown) === 'klaudia'
+
+  switch (verb) {
+    case '':
+      return { text: panel(crab, today, group) }
     case 'skin':
     case 'skiny':
     case 'skins':
     case 'garderoba': {
-      const { text, wear } = skinCommand(data, word)
+      const { text, wear } = skinCommand(shown, args.toLowerCase())
 
-      return wear === undefined ? { text } : { text, data: { ...data, skin: wear } }
+      return wear === undefined ? { text } : { text, look: { skin: wear } }
     }
     case 'kolor':
     case 'kolory':
     case 'color':
     case 'colour': {
-      const { text, set } = colorCommand(data, word)
+      const { text, set } = colorCommand(shown, args.toLowerCase())
 
-      return set === undefined ? { text } : { text, data: { ...data, color: set ?? undefined } }
+      return set === undefined ? { text } : { text, look: { color: set ?? undefined } }
     }
     case 'postac':
-    case 'postać':
     case 'character': {
-      const who = parseCharacter(word)
+      const who = parseCharacter(args.toLowerCase())
 
-      return who === undefined ? { text: 'Postać: /pet postac krab · /pet postac klaudia' } : { text: who === 'klaudia' ? '🎀 Klaudia przejmuje terminal.' : '🦀 Krab wraca.', data: { ...data, character: who } }
+      return who === undefined ? { text: 'Postać: /pet postac krab · /pet postac klaudia' } : { text: who === 'klaudia' ? '🎀 Klaudia przejmuje terminal.' : '🦀 Krab wraca.', look: { character: who } }
     }
     case 'poglaszcz':
-    case 'pogłaszcz':
-      return { text: characterOf(data) === 'klaudia' ? '🎀 „N-nie głaszcz mnie po głowie!”' : '🦀🥰 Krab mruczy z zadowolenia.', isPetted: true }
+    case 'glaskaj':
+      return { text: isKlaudia ? '🎀 „N-nie głaszcz mnie po głowie!”' : '🦀🥰 Krab mruczy z zadowolenia.', isPetted: true }
+    case 'osiagniecia':
+      return { text: ['🏅 Osiągnięcia', ...ACHIEVEMENTS.map(a => `${shared.earned?.[a.id] !== undefined ? '✅' : '🔒'} ${a.emoji} ${a.name}: ${a.hint}`)].join('\n') }
+    case 'agenci':
+      return {
+        text: [
+          `🛸 ${tokensText('AntiGravity', shared, today)}`,
+          claudeTokens !== undefined ? `🦀 ${tokensText('Claude Code', claudeTokens, today)}` : 'Tokeny Claude Code: wpisz w nim /pet-agy wlacz',
+        ].join('\n'),
+      }
+    case 'test': {
+      const isOn = shown.test !== true
+
+      return { text: isOn ? '🧪 Tryb testowy włączony: wszystkie skiny odblokowane. Wyłącz ponownie /pet-test.' : 'Tryb testowy wyłączony: skiny znów odblokowuje seria.', test: isOn }
+    }
+    case 'okno':
+    case 'window':
+      return { text: '', run: { kind: 'open', args } }
+    case 'zamknij':
+    case 'close':
+      return { text: '', run: { kind: 'close', args } }
+    case 'znajomi':
+      return { text: '', run: { kind: 'friends', args } }
+    case 'sync':
+      return { text: '', run: { kind: 'sync', args } }
+    case 'agy':
+      return { text: '', run: { kind: 'agy', args } }
     default:
-      return { text: `Tego w agy nie ma. ${HELP}\nOkienko, ranking i synchronizacja są w Claude Code.` }
+      return { text: `Nie znam „${verb}”. ${HELP}` }
   }
 }
 
@@ -224,16 +436,6 @@ export const agyAnswer = (text: string): string =>
 export const crabSays = (text: string): string => (text.includes('\n') ? '👆 Odpowiedź jest w rozmowie' : text)
 
 // ---- what agy says ----
-
-/** The part of agy's status line input the crab looks at. The rest (the account's email, paths, titles) is not read. */
-export type AgyStatus = {
-  agent_state?: unknown
-  cycle_mode?: unknown
-  tool_confirmation_pending?: unknown
-  terminal_width?: unknown
-  context_window?: { used_percentage?: unknown } | null
-  quota?: Record<string, { remaining_fraction?: unknown; disabled?: unknown } | null> | null
-}
 
 export function agyDoing(status: AgyStatus): { activity: Activity; reaction: Reaction; text: string } {
   const isPlan = status.cycle_mode === 'plan'
@@ -255,8 +457,6 @@ export function agyDoing(status: AgyStatus): { activity: Activity; reaction: Rea
       return { activity: 'idle', reaction: 'none', text: '💤 Odpoczywa' }
   }
 }
-
-const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
 /** The share left of the tightest limit, 0-100. */
 export function quotaLeft(status: AgyStatus): number | undefined {
@@ -367,9 +567,23 @@ function wrap(text: string, width: number): string[] {
   })
 }
 
+/** When the crab was last petted, and what it says about the last command. */
+export type Marks = { lovedAt: number; say: string; saidAt: number }
+
+export function parseMarks(text: string): Marks {
+  const raw = readJson(text)
+
+  return {
+    lovedAt: isNumber(raw.lovedAt) ? raw.lovedAt : 0,
+    say: typeof raw.say === 'string' ? raw.say : '',
+    saidAt: isNumber(raw.saidAt) ? raw.saidAt : 0,
+  }
+}
+
 /** The whole status line: the character with the text beside it, or the text alone in a narrow terminal. */
-export function agyLines({ data, lovedAt, say, saidAt }: Omit<CrabFile, 'changed'>, status: AgyStatus, now: number): string[] {
+export function agyLines(crab: AgyCrab, { lovedAt, say, saidAt }: Marks, status: AgyStatus, now: number): string[] {
   const today = dayKey(now)
+  const data = crab.shown
   const { activity, reaction: seen, text } = agyDoing(status)
   const isSaying = say !== '' && now - saidAt < SAY_MS && activity === 'idle' && status.tool_confirmation_pending !== true
   // The answer to `/pet` ends its turn as an error for agy; to the crab it is none.
@@ -383,6 +597,7 @@ export function agyLines({ data, lovedAt, say, saidAt }: Omit<CrabFile, 'changed
   const words = [
     ...(isSaying ? wrap(say, Math.max(26, columns - picture.width - 4)) : [text]),
     `🔥 Seria: ${streak} ${streak === 1 ? 'dzień' : 'dni'}${freezes > 0 ? ` · ❄️ ${freezes}` : ''}`,
+    ...(crab.kind !== undefined ? [`🎯 Dziś: ${goalText(crab, today)}`] : []),
     ...(isNumber(used) ? [`Kontekst: ${Math.round(used)}%`] : []),
     ...(left !== undefined ? [`Limit agy: zostało ${left}%`] : []),
   ]

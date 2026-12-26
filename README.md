@@ -43,12 +43,11 @@ W aplikacji desktopowej (tam `/plugin` nie działa): **+** obok pola wiadomości
 | `/pet-sync kod` | wysyła Twoją serię na serwer i daje kod dla drugiego komputera |
 | `/pet-sync dolacz <kod>` | na drugim komputerze: pobiera serię i od tej pory liczy ją wspólnie |
 | `/pet-agenci wlacz` | pokazuje też tokeny AntiGravity (`wylacz` wyłącza) |
-| `/pet-agy wlacz` | krab także w terminalu AntiGravity (`wylacz` wyłącza) |
+| `/pet-agy wlacz` | wspólny wygląd i seria z krabem w AntiGravity (`wylacz` rozłącza) |
 
 Do rankingu idą tylko nick, tokeny i seria, nic więcej.
 
-**4. Krab także w AntiGravity (`agy`)**, jeśli go używasz: w sesji Claude Code wpisz `/pet-agy wlacz` i uruchom `agy` od nowa.
-Krok po kroku: [Krab w terminalu `agy`](#krab-w-terminalu-agy).
+**Używasz AntiGravity (`agy`)?** Claudy działa tam samodzielnie, bez Claude Code: [Claudy w AntiGravity](#-claudy-w-antigravity-agy).
 
 **Aktualizacja:** `claude plugin update crab-pet`, potem `/reload-plugins` w sesji (albo nowa sesja).
 
@@ -228,50 +227,56 @@ Synchronizacja co 5 minut i po każdej turze (najwyżej raz na minutę). `/pet-s
 Zmieniasz sposób instalacji (np. z folderu na marketplace)? Najpierw `/pet-sync kod`: wtedy seria jest też na serwerze
 i w razie czego wróci przez `/pet-sync dolacz`.
 
-## 🛸 Inni agenci: AntiGravity
+## 🛸 Claudy w AntiGravity (`agy`)
 
-`/pet-agenci wlacz` dodaje do panelu linię z tokenami AntiGravity z tego komputera: dziś i 7 dni.
-Domyślnie wyłączone. Samo `/pet-agenci` odświeża i pokazuje liczby, `/pet-agenci wylacz` wyłącza.
+Krab (albo popiersie Klaudii) stoi pod polem wpisywania w terminalu AntiGravity i ma tam własną serię, tokeny,
+osiągnięcia i ranking. **Claude Code nie jest potrzebny.**
 
-- To tylko podgląd: **seria, osiągnięcia, `/pet-sync` i ranking dalej liczą samego Claude'a.**
-- Liczy się input + output bez odczytów z cache, tak jak u Claude'a. Trzymane jest ostatnie 30 dni.
-- Claudy czyta logi rozmów, które AntiGravity samo zapisuje, i zachowuje z nich tylko liczbę tokenów na dzień. Treści rozmów nie zapisuje, plików logowania nie dotyka i niczego z tego nie wysyła.
-  | Agent | Skąd |
-  |---|---|
-  | AntiGravity (CLI, aplikacja, IDE) | `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` |
-- Starsze wersje AntiGravity nie zapisywały tokenów w logach, więc tamtych rozmów nie widać.
+**Potrzebne:** `agy` i [Node](https://nodejs.org) 22.18+ (albo 23.6+; sprawdź: `node --version`).
 
-### Krab w terminalu `agy`
-
-Krab (albo popiersie Klaudii) stoi pod polem wpisywania w `agy`, w tym samym skinie i kolorze co w Claude Code,
-z serią, zajętością kontekstu i limitem agy.
-
-**Potrzebne:** Claude Code, [Node](https://nodejs.org) 22.18+ (albo 23.6+; sprawdź: `node --version`) i `agy` uruchomione choć raz.
-
-1. Zainstaluj Claudy w Claude Code ([szybki start](#-dla-znajomych-szybki-start)) i otwórz nową sesję `claude`.
-2. Wpisz w niej:
+1. Zainstaluj plugin w zwykłym terminalu:
    ```
-   /pet-agy wlacz
+   agy plugin install https://github.com/PiotrekPWP25/Claudy
    ```
-   Odpowiedź `🦀 Krab zamieszkał w agy` znaczy, że gotowe.
-3. Zamknij `agy` i uruchom od nowa. Krab stoi pod polem wpisywania. Claude nie musi być już otwarty.
-4. Wpisz w `agy` `/pet` i wybierz komendę z menu.
+2. Uruchom `agy` i wpisz `/pet` (w menu: `/claudy:pet`). Odpowiedź `🦀 Krab zamieszkał w agy` znaczy, że gotowe.
+3. Uruchom `agy` od nowa. Krab stoi pod polem wpisywania.
 
-**Wyłączenie:** `/pet-agy wylacz` w Claude Code. Zrób to przed odinstalowaniem Claudy.
+**Aktualizacja:** ta sama komenda co w kroku 1. **Odinstalowanie:** `/pet-agy wylacz` w `agy`, potem `agy plugin uninstall claudy`.
+Seria i ustawienia zostają w `~/.claudy`.
 
-**Nie widać kraba?** Sprawdź, czy `agy` było uruchomione od nowa, a potem wpisz `/pet-agy wlacz` jeszcze raz: powie, czego brakuje.
+| Komenda w `agy` | Co robi |
+|---|---|
+| `/pet` | seria, dzisiejszy cel, tokeny, osiągnięcia i ranking |
+| `/pet-okno`, `/pet-zamknij` | krab w okienku na pulpicie |
+| `/pet-skin`, `/pet-kolor` | lista, a z nazwą zmiana, np. `/pet-kolor niebieski` |
+| `/pet-klaudia`, `/pet-krab` | kto stoi pod polem wpisywania |
+| `/pet-poglaszcz` | głaszcze 🥰 |
+| `/pet-osiagniecia` | zdobyte i do zdobycia |
+| `/pet-znajomi`, `/pet-sync` | ranking i wspólna seria, te same słowa i kody co w Claude Code |
+| `/pet-agenci` | tokeny `agy` (i Claude Code, jeśli połączone) |
+| `/pet-test` | tryb testowy |
+| `/pet-agy wylacz` | chowa kraba spod pola wpisywania (`wlacz` przywraca) |
 
-- Reaguje na stan agy: myśli, używa narzędzia, sprawdza, czeka na zgodę, błąd. Rusza się, gdy agy odświeża pasek, więc w spoczynku stoi.
-- W terminalu węższym niż 68 kolumn jest sama linia tekstu.
-- W menu `/` agy są `/pet`, `/pet-skin`, `/pet-kolor`, `/pet-klaudia`, `/pet-krab` i `/pet-poglaszcz` (z przedrostkiem `claudy:`), np. `/pet-kolor niebieski`. Odpowiada hook, zanim ruszy model, więc nie zużywa to tokenów, a odpowiedź pojawia się w rozmowie (z ikoną ⚠, bo inaczej agy nie pokazuje tekstu z hooka) i krótko obok kraba.
-  Wygląd wybrany w agy przechodzi do Claude Code i odwrotnie. Okienko, ranking i synchronizacja zostają w Claude Code.
-- Komenda dopisuje `statusLine` do `~/.gemini/antigravity-cli/settings.json`, dodaje plugin `~/.gemini/config/plugins/claudy` i kopiuje skrypty do `~/.claudy`.
-  Cudzego paska nie nadpisuje. `/pet-agy wylacz` cofa wszystko.
-- agy podaje paskowi także adres e-mail konta, a hookowi ostatnią wiadomość. Skrypty nie używają e-maila, z wiadomości patrzą tylko, czy zaczyna się od `/pet`,
-  zapisują tylko `~/.claudy/crab.json` (wygląd i seria) i nie łączą się z siecią.
-- Działa w terminalu; aplikacja i IDE AntiGravity nie mają takiego paska.
+Odpowiada hook, zanim ruszy model, więc komendy nie zużywają tokenów. Ikonę ⚠ przed odpowiedzią dodaje samo `agy`.
 
-Nowy agent to wpis w `AGENTS` i funkcja czytająca jego log w `hooks/agents.ts`.
+- **Seria:** gdy konto ma limit 5h, dzień liczy się jak w Claude Code, od 80%. Gdy ma tylko limit tygodniowy, celem jest 80% dziennej porcji, czyli jednej siódmej tygodnia.
+- **Tokeny:** input + output bez odczytów z cache, liczone po każdej turze od instalacji pluginu.
+- Krab reaguje na stan `agy` (myśli, używa narzędzia, sprawdza, czeka na zgodę, błąd). Rusza się, gdy `agy` odświeża pasek, więc w spoczynku stoi. W terminalu węższym niż 68 kolumn jest sama linia tekstu.
+- Aplikacja i IDE AntiGravity nie mają miejsca na kraba pod polem wpisywania.
+
+**Razem z Claude Code** na tym samym komputerze: `/pet-agy wlacz` w Claude Code. Wygląd wybrany w jednym przechodzi do drugiego,
+a krab w `agy` widzi też serię z Claude Code. Żeby także ranking liczył oba razem, połącz je przez `/pet-sync`; inaczej to dwa osobne wiersze.
+
+**Co jest czytane i wysyłane:** `agy` podaje pluginowi stan (także e-mail konta), ostatnią wiadomość i ścieżkę do logu rozmowy.
+Claudy zapisuje w `~/.claudy` tylko limity, liczbę tokenów na dzień, wygląd i ustawienia rankingu. E-maila ani treści rozmów nie zapisuje.
+Z siecią łączy się dopiero po `/pet-znajomi dolacz` albo `/pet-sync` i wysyła to samo co w Claude Code.
+Do ustawień `agy` dopisuje tylko `statusLine`, a cudzego paska nie nadpisuje.
+
+### Tokeny AntiGravity w panelu Claude Code
+
+`/pet-agenci wlacz` w Claude Code dodaje do panelu linię z tokenami AntiGravity z tego komputera: dziś i 7 dni.
+Domyślnie wyłączone. To tylko podgląd: seria, osiągnięcia i ranking w Claude Code dalej liczą samego Claude'a.
+Claudy czyta w tym celu logi `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` i zachowuje z nich tylko liczbę tokenów na dzień.
 
 ## Struktura
 
@@ -284,9 +289,9 @@ hooks/pixel.ts               krab i Klaudia jako pixel-art dla terminala (Raster
 hooks/klaudia.ts             Klaudia: rysunek SVG, miny (tsun/dere) i pozy rąk
 hooks/raster.ts              mały rasteryzer SVG → piksele (Klaudia w terminalu, z wygładzaniem)
 hooks/agents.ts              tokeny innych agentów: gdzie są logi i jak je czytać
-hooks/agy.ts                 krab dla agy: rysunek, tekst i zmiana ustawień agy
-agy/statusline.mjs           skrypt paska statusu agy (Node)
-agy/pet.mjs                  /pet w agy: hook, który odpowiada przed modelem (Node)
+hooks/agy.ts                 Claudy dla agy: rysunek, teksty, komendy i liczenie limitów
+plugin.json, hooks.json      Claudy jako plugin agy (komendy w agy/skills)
+agy/*.mjs                    skrypty dla agy (Node): pasek, /pet, tokeny po turze, sieć, okienko
 hooks/window.ts              okienko na pulpicie: strona, state.js, komendy otwarcia na Mac/Linux/Windows
 .claude-plugin/marketplace.json  repo jako marketplace: /plugin install crab-pet --marketplace PiotrekPWP25/Claudy
 docs/vtuber-research.md      research: anime VTuber zamiast kraba (modele, licencje, biblioteki)

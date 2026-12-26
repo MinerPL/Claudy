@@ -2,22 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
 import type { Activity, AgentId, Agents, Board, BoardView, Character, Friends, LimitWindow, PetData, Reaction, Remote, SyncConfig } from '../types'
-import {
-  AGY_COMMANDS,
-  AGY_FILES,
-  addStatusLine,
-  agyCommand,
-  agyFolder,
-  agyPlugin,
-  agyPluginFiles,
-  agySettings,
-  canNodeRun,
-  crabFile,
-  isSameLook,
-  parseCrab,
-  removeStatusLine,
-  wearLook,
-} from './agy.js'
+import { AGY_INSTALL, agyFolder, agyPlugin, claudeFile, isSameLook, parseLooks, wearLook } from './agy.js'
 import {
   AGENTS,
   AGENT_MAX_AGE_MS,
@@ -434,12 +419,12 @@ async function agentsCommand($: EngineInterface, args: string): Promise<string> 
   ].join('\n')
 }
 
-// ---- the crab in the AntiGravity terminal (`/pet-agy`), drawn by agy/statusline.mjs ----
+// ---- one crab with agy (`/pet-agy`): the plugin there works by itself, this only shares looks and the streak ----
 
 const AGY_KEY = 'agy-v1'
 let agyQueue: Promise<unknown> = Promise.resolve()
 
-/** One change of agy's files at a time: a copy still running must not bring back what `wylacz` removes. */
+/** One change of the shared file at a time: a write still running must not bring back what `wylacz` removes. */
 function inAgyQueue<T>(work: () => Promise<T>): Promise<T> {
   const done = agyQueue.then(work)
   agyQueue = done.catch(() => undefined)
@@ -451,10 +436,9 @@ async function homeOf($: EngineInterface): Promise<string | undefined> {
   return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || undefined
 }
 
-/**
- * Keeps the crab in agy the same as here: skin, color, character and the limits its streak comes from.
- * Looks picked in agy since the last time are taken over first, unless new ones were just picked here.
- */
+const claudePath = (home: string): string => `${agyFolder(home)}/claude.json`
+
+/** Tells agy's crab this one's looks, limits and tokens; takes over looks picked in agy later than here. */
 async function writeCrab($: EngineInterface, isNewLook: boolean): Promise<void> {
   const home = (await $.store.get(AGY_KEY)) === true ? await homeOf($) : undefined
 
@@ -462,102 +446,20 @@ async function writeCrab($: EngineInterface, isNewLook: boolean): Promise<void> 
     return
   }
 
-  const path = `${agyFolder(home)}/crab.json`
-  const there = parseCrab(await $.fs.read(path).catch(() => ''))
+  const now = await $.clock.now()
+  const there = parseLooks(await $.fs.read(`${agyFolder(home)}/pet.json`).catch(() => ''))
+  let lookAt = isNewLook ? now : parseLooks(await $.fs.read(claudePath(home)).catch(() => '')).lookAt
 
-  if (there.changed && !isNewLook) {
+  if (there.lookAt > lookAt) {
+    lookAt = there.lookAt
     const data = wearLook(await load($), there.data)
     await $.store.set(STORE_KEY, data)
     await update($, pet, () => data)
     refreshWindow($)
   }
 
-  await $.fs.write(path, crabFile(await shown($, dayKey(await $.clock.now())), { lovedAt: there.lovedAt, say: there.say, saidAt: there.saidAt }))
-}
-
-/** Copies the script out of the plugin's folder, whose path changes with every version. */
-async function copyAgyFiles($: EngineInterface, home: string): Promise<void> {
-  for (const file of AGY_FILES) {
-    await $.fs.write(`${agyFolder(home)}/${file}`, await $.fs.read(`${$.plugin.root}/${file}`))
-  }
-
-  // agy's plugin with its `/pet` command, which runs the files above.
-  for (const [file, text] of Object.entries(agyPluginFiles(agyFolder(home)))) {
-    await $.fs.write(`${agyPlugin(home)}/${file}`, text)
-  }
-}
-
-/** After an update of the plugin the crab in agy gets the new drawing too. */
-async function refreshAgy($: EngineInterface): Promise<void> {
-  const home = (await $.store.get(AGY_KEY)) === true ? await homeOf($) : undefined
-
-  if (home !== undefined) {
-    await copyAgyFiles($, home)
-  }
-}
-
-async function turnAgyOn($: EngineInterface, home: string): Promise<string> {
-  const settings = agySettings(home)
-
-  if (!(await $.fs.exists(settings))) {
-    return 'Nie znalazłem ustawień agy (~/.gemini/antigravity-cli/settings.json). Uruchom raz agy i spróbuj ponownie.'
-  }
-
-  const node = await $.process.run(['node', '--version']).catch(() => undefined)
-
-  if (!canNodeRun(node?.stdout ?? '')) {
-    return 'Krab w agy potrzebuje Node 22.18+ albo 23.6+ (nodejs.org).'
-  }
-
-  const edit = addStatusLine(await $.fs.read(settings), agyCommand(agyFolder(home)))
-
-  if (edit.text === undefined) {
-    return edit.error ?? ''
-  }
-
-  // The settings go last: agy never points at a script that is not there.
-  await copyAgyFiles($, home)
-  await $.store.set(AGY_KEY, true)
-  await writeCrab($, true)
-  await $.fs.write(settings, edit.text)
-
-  return '🦀 Krab zamieszkał w agy. Uruchom agy od nowa, a pojawi się pod polem wpisywania. Tam też działa /pet. Wyłącz: /pet-agy wylacz'
-}
-
-async function turnAgyOff($: EngineInterface, home: string): Promise<string> {
-  const settings = agySettings(home)
-
-  if (await $.fs.exists(settings)) {
-    const edit = removeStatusLine(await $.fs.read(settings))
-
-    if (edit.error !== undefined) {
-      return edit.error
-    }
-
-    if (edit.text !== undefined) {
-      await $.fs.write(settings, edit.text)
-    }
-  }
-
-  await $.store.set(AGY_KEY, false)
-
-  const plugin = agyPlugin(home)
-  const folder = agyFolder(home)
-  // Files first, then the folders they leave empty; one with anything else in it stays.
-  const names = [
-    ...Object.keys(agyPluginFiles(folder)).map(file => `${plugin}/${file}`),
-    ...AGY_COMMANDS.map(c => `${plugin}/skills/${c.name}`),
-    `${plugin}/skills`,
-    plugin,
-    ...[...AGY_FILES, 'crab.json', 'agy', 'hooks'].map(file => `${folder}/${file}`),
-    folder,
-  ]
-
-  for (const name of names) {
-    await $.fs.remove(name).catch(() => undefined)
-  }
-
-  return 'Krab wyprowadził się z agy.'
+  const { limits, best } = await shown($, dayKey(now))
+  await $.fs.write(claudePath(home), claudeFile({ ...(await load($)), limits, best }, lookAt))
 }
 
 async function agyCommandRun($: EngineInterface, args: string): Promise<string> {
@@ -565,20 +467,29 @@ async function agyCommandRun($: EngineInterface, args: string): Promise<string> 
   const home = await homeOf($)
 
   if (home === undefined) {
-    return 'Nie znam Twojego folderu domowego (HOME), więc nie znajdę ustawień agy.'
+    return 'Nie znam Twojego folderu domowego (HOME), więc nie znajdę plików agy.'
   }
 
+  const isInstalled = await $.fs.exists(`${agyPlugin(home)}/plugin.json`)
+  const install = `Claudy do agy instaluje się osobno, w terminalu:\n${AGY_INSTALL}\nPotem wpisz /pet w agy.`
+
   if (ask === 'on') {
-    return inAgyQueue(() => turnAgyOn($, home))
+    await $.store.set(AGY_KEY, true)
+    await inAgyQueue(() => writeCrab($, true))
+
+    return `🦀 Krab w agy ma teraz ten sam wygląd i widzi serię z Claude Code.${isInstalled ? '' : `\n${install}`}`
   }
 
   if (ask === 'off') {
-    return inAgyQueue(() => turnAgyOff($, home))
+    await $.store.set(AGY_KEY, false)
+    await inAgyQueue(() => $.fs.remove(claudePath(home)).catch(() => undefined))
+
+    return 'Krab w agy żyje znów osobno.'
   }
 
   return (await $.store.get(AGY_KEY)) === true
-    ? 'Krab mieszka w agy. Wyłącz: /pet-agy wylacz'
-    : 'Krab może mieszkać też w terminalu AntiGravity (agy), pod polem wpisywania. Włącz: /pet-agy wlacz'
+    ? 'Krab w agy i ten tutaj są połączone. Rozłącz: /pet-agy wylacz'
+    : `Wspólny wygląd i seria z krabem w agy: /pet-agy wlacz${isInstalled ? '' : `\n${install}`}`
 }
 
 // ---- the friends' leaderboard ----
@@ -1285,8 +1196,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'pet-znajomi', description: 'Claudy: ranking znajomych (dolacz <url>#<grupa> <nick> · zaproszenie · odswiez · wyjdz)' })
     await $.command.register({ name: 'pet-sync', description: 'Claudy: ta sama seria na kilku komputerach (kod · dolacz <kod> · wyjdz)' })
     await $.command.register({ name: 'pet-agenci', description: 'Claudy: tokeny AntiGravity (wlacz · wylacz)' })
-    await $.command.register({ name: 'pet-agy', description: 'Claudy: krab w terminalu AntiGravity (wlacz · wylacz)' })
-    void inAgyQueue(() => refreshAgy($)).catch(() => undefined)
+    await $.command.register({ name: 'pet-agy', description: 'Claudy: wspólny wygląd i seria z krabem w agy (wlacz · wylacz)' })
     const savedAgents = cleanAgents(await $.store.get(AGENTS_KEY))
     await update($, agents, () => savedAgents)
     scanAgentsSoon($)

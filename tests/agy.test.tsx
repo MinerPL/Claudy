@@ -1,17 +1,17 @@
 import { expect, test } from 'claude-code/testing'
 
-import { AGY_FILES, addStatusLine, agyCommand, canNodeRun, removeStatusLine } from '../hooks/agy.js'
+import { addStatusLine, agyCommand, agyCrab, measureAgy, parseAgyLimits, removeStatusLine } from '../hooks/agy.js'
 import { COLORS } from '../hooks/pet.js'
 
 test('agy settings: only our status line is added and removed', async () => {
-  const command = agyCommand('C:\\Users\\Jan\\.claudy')
-  expect(command).toBe('node C:/Users/Jan/.claudy/agy/statusline.mjs')
-  expect(agyCommand('/home/jan k/.claudy')).toBe('node "/home/jan k/.claudy/agy/statusline.mjs"')
+  const command = agyCommand('C:\\Users\\Jan\\.gemini\\config\\plugins\\claudy\\agy\\statusline.mjs')
+  expect(command).toBe('node C:/Users/Jan/.gemini/config/plugins/claudy/agy/statusline.mjs')
+  expect(agyCommand('/home/jan k/claudy/agy/statusline.mjs')).toBe('node "/home/jan k/claudy/agy/statusline.mjs"')
 
   const before = { model: 'x', trustedWorkspaces: ['/a'] }
   const added = addStatusLine(JSON.stringify(before), command).text ?? ''
   expect(JSON.parse(added)).toEqual({ ...before, statusLine: { type: 'command', command, stack_with_default: true } })
-  expect(JSON.parse(addStatusLine(added, command).text ?? '')).toEqual(JSON.parse(added))
+  expect(addStatusLine(added, command)).toEqual({})
   expect(JSON.parse(removeStatusLine(added).text ?? '')).toEqual(before)
 
   const theirs = JSON.stringify({ statusLine: { command: '~/moj.sh' } })
@@ -20,15 +20,59 @@ test('agy settings: only our status line is added and removed', async () => {
   expect(addStatusLine('{ // komentarz\n}', command).text).toBe(undefined)
 })
 
-test('Node that runs TypeScript by itself', async () => {
-  expect(['v22.17.0', 'v23.5.0', 'v20.19.0', ''].map(canNodeRun)).toEqual([false, false, false, false])
-  expect(['v22.18.0', 'v23.6.0\n', 'v24.0.0', 'v26.14.0'].map(canNodeRun)).toEqual([true, true, true, true])
+const NO_LIMITS = parseAgyLimits('')
+const quota = (left: number, more = {}) => ({ quota: { a: { remaining_fraction: left, ...more } } })
+
+test('a 5-hour limit in agy counts as Claude does', async () => {
+  const five = (left: number, reset_time: string) => quota(left, { reset_time, reset_in_seconds: 9000 })
+  const a = measureAgy(NO_LIMITS, five(0.5, '2026-12-10T15:00:00Z'), '2026-12-10')
+  expect(a.data.limits).toEqual({ '2026-12-10': 50 })
+  const b = measureAgy(a, five(0.1, '2026-12-10T15:00:00Z'), '2026-12-10')
+  expect(b.data.best).toBe(1)
+  expect(b.data.maxed).toEqual(['2026-12-10T15:00'])
+  expect(measureAgy(b, five(0.1, '2026-12-10T15:00:00Z'), '2026-12-10')).toBe(b)
+  // A fresh window does not take the day back.
+  expect(measureAgy(b, five(1, '2026-12-10T20:00:00Z'), '2026-12-10').data.limits).toEqual({ '2026-12-10': 90 })
 })
 
-test('/pet-agy installs the script and the crab, keeps it current, and takes everything back', async ($, on) => {
+test('with a weekly limit alone, the goal is each day\'s even share', async () => {
+  const week = (used: number) => ({ quota: { 'gemini-weekly': { remaining_fraction: 1 - used / 100, reset_in_seconds: 300000 } } })
+  // What was used before the first look is not today's.
+  let state = measureAgy(NO_LIMITS, week(30), '2026-12-10')
+  expect(state.data.limits['2026-12-10']).toBe(0)
+  state = measureAgy(state, week(42), '2026-12-10')
+  expect(state.data.limits['2026-12-10']).toBe(84)
+  expect(state.data.maxed).toBe(undefined)
+  state = measureAgy(state, week(43), '2026-12-11')
+  expect(state.data.limits['2026-12-11']).toBe(7)
+  // Renewed in the middle of the day: all that is used is new.
+  state = measureAgy(state, week(12), '2026-12-11')
+  expect(state.data.limits['2026-12-11']).toBe(84)
+  expect(state.data.best).toBe(2)
+  // Kept between redraws in the file.
+  expect(parseAgyLimits(JSON.stringify({ ...state.data, long: state.long, kind: state.kind })).long).toEqual(state.long)
+  expect(measureAgy(state, {}, '2026-12-11')).toBe(state)
+})
+
+test('agy with Claude Code: later looks win, the streak is common, the leaderboard gets agy alone', async () => {
+  const limits = JSON.stringify({ limits: { '2026-12-09': 90 }, best: 1 })
+  const claude = JSON.stringify({ limits: { '2026-12-08': 95, '2026-12-10': 85 }, best: 3, skin: 'neon', tokens: { '2026-12-10': { used: 500, cache: 0 } }, lookAt: 5 })
+  const files = { limits, claude, tokens: { '2026-12-10': { used: 20, cache: 0 } }, remote: {} }
+  const crab = agyCrab({ ...files, pet: JSON.stringify({ color: 'blue', lookAt: 4 }) }, '2026-12-10')
+  expect(crab.shown.skin).toBe('neon')
+  expect(crab.shown.best).toBe(3)
+  expect(Object.keys(crab.shown.limits)).toHaveLength(3)
+  expect(crab.shared.best).toBe(1)
+  expect(crab.shared.tokens).toEqual({ '2026-12-10': { used: 20, cache: 0 } })
+  expect(agyCrab({ ...files, pet: JSON.stringify({ color: 'blue', lookAt: 6 }) }, '2026-12-10').shown).toMatchObject({ color: 'blue', skin: 'classic' })
+  // A skin beyond the common record is not worn.
+  expect(agyCrab({ ...files, claude: '', pet: JSON.stringify({ skin: 'neon', lookAt: 6 }) }, '2026-12-10').shown.skin).toBe('classic')
+})
+
+test('/pet-agy shares the crab with agy, both ways, and stops', async ($, on) => {
   const store = new Map<string, unknown>()
-  const settings = '/h/.gemini/antigravity-cli/settings.json'
-  const files = new Map<string, string>([[settings, '{"model":"x"}']])
+  const files = new Map<string, string>()
+  let now = Date.UTC(2026, 11, 10, 12)
   const later = (globalThis as unknown as { setTimeout: (f: () => void, ms: number) => void }).setTimeout
   const plain = (path: unknown) => String(path).replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/h\/)/, '')
 
@@ -41,13 +85,12 @@ test('/pet-agy installs the script and the crab, keeps it current, and takes eve
     store.set(e.key, e.value)
     return { value: undefined }
   })
-  on('clock.now', () => ({ value: Date.UTC(2026, 11, 10, 12) }))
+  on('clock.now', () => ({ value: now }))
   on('clock.sleep', () => ({ value: undefined }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: 'v24.1.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('fs.exists', (_, e) => ({ value: files.has(plain(e.path)) }))
-  on('fs.read', (_, e) => ({ value: files.get(plain(e.path)) ?? `kopia ${plain(e.path).split('/').slice(-2).join('/')}` }))
+  on('fs.read', (_, e) => ({ value: files.get(plain(e.path)) ?? '' }))
   on('fs.write', async (_, e) => {
     await new Promise<void>(resolve => later(resolve, 1))
     files.set(plain(e.path), e.text)
@@ -60,44 +103,42 @@ test('/pet-agy installs the script and the crab, keeps it current, and takes eve
 
   const run = async (command: string, args: string) => (await $.command.run({ command, args } as Parameters<typeof $.command.run>[0])).text
 
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect(await run('pet-agy', '')).toContain('/pet-agy wlacz')
-  expect([...files.keys()]).toEqual([settings])
-
-  expect(await run('pet-agy', 'wlacz')).toContain('zamieszkał')
-  expect(JSON.parse(files.get(settings)!)).toMatchObject({ model: 'x', statusLine: { command: 'node /h/.claudy/agy/statusline.mjs' } })
-  for (const file of AGY_FILES) {
-    expect(files.get(`/h/.claudy/${file}`)).toBe(`kopia ${file}`)
-  }
-
-  await run('pet', 'postac klaudia')
-  await new Promise<void>(resolve => later(resolve, 50))
-  expect(JSON.parse(files.get('/h/.claudy/crab.json')!)).toMatchObject({ character: 'klaudia', skin: 'classic' })
-
-  // agy got its own `/pet`: a plugin whose hook runs the copied script.
-  expect(files.get('/h/.gemini/config/plugins/claudy/hooks.json')).toContain('node /h/.claudy/agy/pet.mjs')
-
-  // Looks picked in agy come here with the next save; looks picked here win over older ones from agy.
-  const crab = '/h/.claudy/crab.json'
   const settled = () => new Promise<void>(resolve => later(resolve, 50))
   const own = () => store.get('pet-v2') as { character?: string; color?: string }
-  files.set(crab, JSON.stringify({ limits: {}, best: 0, skin: 'classic', color: COLORS[1]!.id, changed: true }))
+  const path = '/h/.claudy/claude.json'
+  const shared = () => JSON.parse(files.get(path)!)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await settled()
+  expect(files.size).toBe(0)
+  expect(await run('pet-agy', '')).toContain('agy plugin install')
+
+  expect(await run('pet-agy', 'wlacz')).toContain('agy plugin install')
+  expect([...files.keys()]).toEqual([path])
+  files.set('/h/.gemini/config/plugins/claudy/plugin.json', '{}')
+  expect(await run('pet-agy', 'wlacz')).not.toContain('agy plugin install')
+
+  now += 1000
+  await run('pet', 'postac klaudia')
+  await settled()
+  expect(shared()).toMatchObject({ character: 'klaudia', skin: 'classic', lookAt: now })
+
+  // Looks picked in agy later come here with the next save; older ones do not.
+  files.set('/h/.claudy/pet.json', JSON.stringify({ color: COLORS[1]!.id, lookAt: now + 1 }))
   await run('pet', 'poglaszcz')
   await settled()
   expect(own().character).toBe(undefined)
   expect(own().color).toBe(COLORS[1]!.id)
-  expect(JSON.parse(files.get(crab)!).changed).toBe(undefined)
+  expect(shared()).toMatchObject({ color: COLORS[1]!.id, lookAt: now + 1 })
 
-  files.set(crab, JSON.stringify({ limits: {}, best: 0, skin: 'classic', changed: true }))
+  now += 1000
   await run('pet', 'postac klaudia')
   await settled()
   expect(own().character).toBe('klaudia')
-  expect(JSON.parse(files.get(crab)!).character).toBe('klaudia')
 
-  // Turned off while a session that just started still copies the files: none may come back.
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect(await run('pet-agy', 'wylacz')).toContain('wyprowadził')
+  // Stopped while a write is still running: the file may not come back, and agy's own files stay.
+  void run('pet', 'poglaszcz')
+  expect(await run('pet-agy', 'wylacz')).toContain('osobno')
   await settled()
-  expect(JSON.parse(files.get(settings)!)).toEqual({ model: 'x' })
-  expect([...files.keys()]).toEqual([settings])
+  expect([...files.keys()].sort()).toEqual(['/h/.claudy/pet.json', '/h/.gemini/config/plugins/claudy/plugin.json'])
 })

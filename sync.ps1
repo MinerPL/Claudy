@@ -18,7 +18,7 @@ $Repo = $PSScriptRoot
 $Mod  = Join-Path $HOME '.claude\mods\crab-pet'
 
 # Foldery lustrzane (usunięte pliki też znikają) i pojedyncze pliki.
-$Dirs  = @('hooks', 'agy', 'tests', 'types')
+$Dirs  = @('hooks', 'tests', 'types')
 $Files = @('tsconfig.json', '.claude-plugin\plugin.json')
 
 if ($Install) { $From = $Repo; $To = $Mod } else { $From = $Mod; $To = $Repo }

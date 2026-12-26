@@ -1,122 +1,218 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { makeServer, openDb } from '../server/server.mjs'
 
 const repo = path.join(import.meta.dirname, '..')
-// agy.ts imports `./x.js`, which only the script's own hook resolves: read the list from the source.
-const files = [.../AGY_FILES = \[(.*?)\]/s.exec(fs.readFileSync(path.join(repo, 'hooks/agy.ts'), 'utf8'))[1].matchAll(/'([^']+)'/g)].map(m => m[1])
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw' }).format(new Date())
 
-/** The script as `/pet-agy wlacz` installs it: the copied files alone, in a folder with a space. */
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claudy agy '))
-for (const file of files) {
-  fs.mkdirSync(path.dirname(path.join(home, file)), { recursive: true })
-  fs.copyFileSync(path.join(repo, file), path.join(home, file))
-}
-test.after(() => fs.rmSync(home, { recursive: true, force: true }))
-
-const run = (input, script = 'statusline.mjs') => {
-  const r = spawnSync(process.execPath, [path.join(home, 'agy', script)], { input, encoding: 'utf8' })
-  assert.equal(r.status, 0, r.stderr)
-  return { raw: r.stdout, text: r.stdout.replace(/\x1b\[[0-9;]*m/g, '') }
-}
-const lines = out => out.text.trimEnd().split('\n').length
-
-test('the copied files alone draw the crab, as tall in every state', () => {
-  const heights = ['idle', 'working', 'tool_use', 'reviewing', 'error', 'nowy-stan'].map(agent_state => lines(run(JSON.stringify({ agent_state, terminal_width: 120 }))))
-  assert.deepEqual(new Set(heights).size, 1)
-  assert.ok(heights[0] <= 9)
-})
-
-test('state, context and quota are shown; the e-mail is not', () => {
-  const out = run(JSON.stringify({ agent_state: 'tool_use', terminal_width: 120, email: 'ktos@example.com', context_window: { used_percentage: 14.24 }, quota: { a: { remaining_fraction: 0.9 }, b: { remaining_fraction: 0.42 } } }))
-  assert.match(out.text, /Używa narzędzia/)
-  assert.match(out.text, /Kontekst: 14%/)
-  assert.match(out.text, /zostało 42%/)
-  assert.doesNotMatch(out.raw, /example\.com/)
-})
-
-test('a narrow terminal gets one line, and broken input still a crab', () => {
-  assert.equal(lines(run(JSON.stringify({ terminal_width: 50 }))), 1)
-  for (const bad of ['', 'nie json', 'null', '{"quota":null,"context_window":null}']) assert.match(run(bad).text, /Odpoczywa/)
-})
-
-test('crab.json gives the skin, the color and the character', () => {
-  const input = JSON.stringify({ terminal_width: 120 })
-  const plain = run(input).raw
-  fs.writeFileSync(path.join(home, 'crab.json'), JSON.stringify({ limits: {}, best: 99, skin: 'wizard' }))
-  const wizard = run(input)
-  assert.notEqual(wizard.raw, plain)
-  fs.writeFileSync(path.join(home, 'crab.json'), JSON.stringify({ limits: {}, best: 0, skin: 'classic', character: 'klaudia' }))
-  const klaudia = run(input)
-  assert.notEqual(klaudia.raw, plain)
-  assert.ok(lines(klaudia) <= 14, String(lines(klaudia)))
-})
-
-const crab = () => JSON.parse(fs.readFileSync(path.join(home, 'crab.json'), 'utf8'))
-const pet = (lastUserInput, invocationNum = 0) => JSON.parse(run(JSON.stringify({ lastUserInput, invocationNum }), 'pet.mjs').raw)
-const said = out => out.injectSteps[0].errorMessage.userMessage
-
-test('/pet in agy answers, ends the turn and changes the looks', () => {
-  fs.writeFileSync(path.join(home, 'crab.json'), JSON.stringify({ limits: {}, best: 0, skin: 'classic' }))
-  const out = pet('/pet')
-  assert.equal(out.terminationBehavior, 'terminate')
-  assert.match(said(out), /Seria: 0/)
-  assert.equal(crab().changed, false)
-  // A list is in the conversation; the crab only points there, no taller than before, and is not upset
-  // that agy calls the ended turn an error.
-  const shown = (agent_state, terminal_width = 120) => run(JSON.stringify({ agent_state, terminal_width }))
-  const height = lines(shown('working'))
-  assert.match(said(pet('/pet kolor')), /Szary/)
-  for (const state of ['idle', 'error']) {
-    assert.match(shown(state).text, /w rozmowie/)
-    assert.doesNotMatch(shown(state).text, /Szary|nie wyszło/)
-    assert.equal(lines(shown(state)), height)
+/** One computer: an empty home (with a space) and the plugin's scripts, run as agy runs them. */
+function computer(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claudy agy '))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }))
+  const at = name => path.join(home, '.claudy', name)
+  const put = (name, value) => {
+    fs.mkdirSync(path.dirname(at(name)), { recursive: true })
+    fs.writeFileSync(at(name), typeof value === 'string' ? value : JSON.stringify(value))
   }
-  assert.match(shown('idle', 50).text, /w rozmowie/)
-  assert.doesNotMatch(shown('working').text, /w rozmowie/)
-  pet('/pet poglaszcz')
-  assert.match(shown('idle').text, /mruczy/)
-  fs.writeFileSync(path.join(home, 'crab.json'), JSON.stringify({ ...crab(), saidAt: Date.now() - 60_000 }))
-  assert.doesNotMatch(shown('idle').text, /mruczy/)
-  assert.match(shown('error').text, /nie wyszło/)
+  const json = name => JSON.parse(fs.readFileSync(at(name), 'utf8'))
+  const run = (script, input) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [`agy/${script}`], { cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home } })
+      let out = ''
+      let err = ''
+      child.stdout.on('data', d => (out += d))
+      child.stderr.on('data', d => (err += d))
+      child.on('close', code => (code === 0 ? resolve(out) : reject(new Error(err))))
+      child.stdin.end(typeof input === 'string' ? input : JSON.stringify(input))
+    })
+  const line = async status => {
+    const raw = await run('statusline.mjs', typeof status === 'string' ? status : { terminal_width: 120, ...status })
+    const text = raw.replace(/\x1b\[[0-9;]*m/g, '')
+    return { raw, text, height: text.trimEnd().split('\n').length }
+  }
+  const hook = async (lastUserInput, invocationNum = 0) => JSON.parse(await run('pet.mjs', { lastUserInput, invocationNum }))
+  const pet = async input => (await hook(input)).injectSteps[0].errorMessage.userMessage
+  const settings = path.join(home, '.gemini/antigravity-cli/settings.json')
+  fs.mkdirSync(path.dirname(settings), { recursive: true })
+  fs.writeFileSync(settings, '{"model":"x"}')
+  return { home, at, put, json, run, line, hook, pet, settings: () => JSON.parse(fs.readFileSync(settings, 'utf8')) }
+}
 
-  pet('/pet postac klaudia')
-  assert.equal(crab().character, 'klaudia')
-  assert.equal(crab().changed, true)
-
-  // A skin the record has not unlocked stays locked here too.
-  pet('/pet skin wizard')
-  assert.equal(crab().skin, 'classic')
-
-  pet('/pet poglaszcz')
-  assert.ok(Date.now() - crab().lovedAt < 5000)
-  assert.equal(crab().changed, true)
+test('the crab is as tall in every state; the e-mail is not shown or kept', async t => {
+  const c = computer(t)
+  const shown = await Promise.all(['idle', 'working', 'tool_use', 'reviewing', 'error', 'nowy-stan'].map(agent_state => c.line({ agent_state })))
+  assert.equal(new Set(shown.map(s => s.height)).size, 1)
+  assert.ok(shown[0].height <= 9)
+  const out = await c.line({ agent_state: 'tool_use', email: 'ktos@example.com', context_window: { used_percentage: 14.24 }, quota: { a: { remaining_fraction: 0.9 }, b: { remaining_fraction: 0.42 } } })
+  assert.match(out.text, /Używa narzędzia[\s\S]*Kontekst: 14%[\s\S]*zostało 42%/)
+  assert.doesNotMatch(out.raw + fs.readFileSync(c.at('limits.json'), 'utf8'), /example\.com/)
 })
 
-test('the name agy puts in its menu works too, and commands of Claude Code are told apart', () => {
-  assert.match(said(pet('/claudy:pet')), /Seria/)
-  pet('/claudy:pet postac krab')
-  assert.equal(crab().character, 'crab')
-  assert.match(said(pet('/pet-agy wlacz')), /Claude Code/)
+test('a narrow terminal gets one line, and broken input still a crab', async t => {
+  const c = computer(t)
+  assert.equal((await c.line({ terminal_width: 50 })).height, 1)
+  for (const bad of ['', 'nie json', 'null', '{"quota":null,"context_window":null}']) assert.match((await c.line(bad)).text, /Odpoczywa/)
+  c.put('limits.json', 'nie json')
+  c.put('pet.json', '[')
+  assert.match((await c.line({})).text, /Odpoczywa/)
 })
 
-test('every command in the agy menu is answered by the hook', () => {
+test('without Claude Code: the limit makes a streak, the log makes tokens, both an achievement', async t => {
+  const c = computer(t)
+  const quota = left => ({ quota: { 'gemini-weekly': { remaining_fraction: left, reset_in_seconds: 300000 } } })
+  await c.line(quota(0.9))
+  assert.match((await c.line(quota(0.77))).text, /Seria: 1 dzień[\s\S]*Dziś: 91\/80%/)
+
+  const log = path.join(c.home, 'log.jsonl')
+  const row = (step_index, input_tokens) => JSON.stringify({ step_index, created_at: new Date().toISOString(), input_tokens, output_tokens: 5, content: 'tajne' })
+  const stop = () => c.run('stop.mjs', { conversationId: 'abc-1', transcriptPath: log })
+  fs.writeFileSync(log, `${row(1, 100_000)}\n${row(1, 100_000)}\n`)
+  assert.equal(await stop(), '{}')
+  assert.deepEqual(c.json('tokens/abc-1.json'), { [today]: 100_005 })
+  // agy may shorten the log.
+  fs.writeFileSync(log, `${row(9, 10)}\n`)
+  await stop()
+  assert.deepEqual(c.json('tokens/abc-1.json'), { [today]: 100_005 })
+  assert.deepEqual(Object.keys(c.json('pet.json').earned).sort(), ['pierwszy-dzien', 'tokeny-100k'])
+  assert.match((await c.line({})).text, /Nowe osiągnięcie/)
+
+  const panel = await c.pet('/pet')
+  assert.match(panel, /Seria: 1[\s\S]*Dziś: 91\/80%[\s\S]*dziś 100 tys\.[\s\S]*Osiągnięcia: 2\/13/)
+  assert.doesNotMatch(panel, /Claude Code/)
+  for (const f of fs.readdirSync(c.at(''), { recursive: true }).filter(f => f.endsWith('.json'))) assert.doesNotMatch(fs.readFileSync(c.at(f), 'utf8'), /tajne/)
+})
+
+test('/pet answers, ends the turn, and moves the crab in once', async t => {
+  const c = computer(t)
+  const out = await c.hook('/claudy:pet')
+  assert.equal(out.terminationBehavior, 'terminate')
+  assert.match(out.injectSteps[0].errorMessage.userMessage, /zamieszkał[\s\S]*Seria: 0/)
+  assert.match(c.settings().statusLine.command, /claudy.*\/agy\/statusline\.mjs/i)
+  assert.equal(c.settings().model, 'x')
+  assert.doesNotMatch(await c.pet('/pet'), /zamieszkał/)
+  assert.match(await c.pet('/pet-agy wylacz'), /schowany/)
+  assert.deepEqual(c.settings(), { model: 'x' })
+  // Once put away, it does not come back by itself.
+  await c.pet('/pet')
+  assert.deepEqual(c.settings(), { model: 'x' })
+  await c.pet('/pet-agy wlacz')
+  assert.ok(c.settings().statusLine)
+})
+
+test('looks, petting and test mode', async t => {
+  const c = computer(t)
+  await c.pet('/claudy:pet-kolor niebieski')
+  await c.pet('/pet-klaudia')
+  assert.equal(c.json('pet.json').color, 'blue')
+  assert.equal(c.json('pet.json').character, 'klaudia')
+  const klaudia = await c.line({})
+  assert.ok(klaudia.height <= 14, String(klaudia.height))
+  await c.pet('/pet postać krab')
+  assert.equal(c.json('pet.json').character, 'crab')
+
+  // A skin the record has not unlocked stays locked, except in test mode.
+  await c.pet('/pet skin wizard')
+  assert.match(await c.pet('/pet'), /skin Zielony/)
+  await c.pet('/pet-test')
+  await c.pet('/pet-skin wizard')
+  assert.match(await c.pet('/pet'), /skin Mag/)
+  await c.pet('/pet-test')
+  assert.match(await c.pet('/pet'), /skin Zielony/)
+
+  await c.pet('/pet poglaszcz')
+  assert.equal(c.json('pet.json').pets, 1)
+  assert.match((await c.line({})).text, /mruczy/)
+})
+
+test('a list is in the conversation; the crab points there and is not upset', async t => {
+  const c = computer(t)
+  const { height } = await c.line({ agent_state: 'working' })
+  assert.match(await c.pet('/pet kolor'), /Szary/)
+  for (const agent_state of ['idle', 'error']) {
+    const s = await c.line({ agent_state })
+    assert.match(s.text, /w rozmowie/)
+    assert.doesNotMatch(s.text, /Szary|nie wyszło/)
+    assert.equal(s.height, height)
+  }
+  assert.doesNotMatch((await c.line({ agent_state: 'working' })).text, /w rozmowie/)
+  c.put('pet.json', { ...c.json('pet.json'), saidAt: Date.now() - 60_000 })
+  assert.match((await c.line({ agent_state: 'error' })).text, /nie wyszło/)
+})
+
+test('the plugin brings a command for every name, and the hook answers each', async t => {
+  const c = computer(t)
   const source = fs.readFileSync(path.join(repo, 'hooks/agy.ts'), 'utf8')
-  const names = [...source.matchAll(/\{ name: '(pet[a-z-]*)', does:/g)].map(m => m[1])
-  assert.equal(names.length, 6)
-  for (const name of names) assert.doesNotMatch(said(pet(`/claudy:${name}`)), /Tego w agy nie ma|komenda z Claude Code/, name)
-
-  pet('/claudy:pet-kolor niebieski')
-  assert.equal(crab().color, 'blue')
-  pet('/pet-klaudia')
-  assert.equal(crab().character, 'klaudia')
+  const known = [...source.matchAll(/\{ name: '(pet[a-z-]*)', does: '[^']*', hint: '([^']*)'/g)].map(m => [m[1], m[2]])
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, 'plugin.json'), 'utf8'))
+  const skills = path.join(repo, manifest.skills)
+  assert.deepEqual(fs.readdirSync(skills).sort(), known.map(k => k[0]).sort())
+  for (const [name, hint] of known) {
+    const text = fs.readFileSync(path.join(skills, name, 'SKILL.md'), 'utf8')
+    assert.ok(text.includes(`name: ${name}\ndescription: ${JSON.stringify(hint)}\n`), name)
+    // The window opens a browser: tried by hand.
+    if (name !== 'pet-okno') assert.doesNotMatch(await c.pet(`/claudy:${name}`), /Nie znam|nie udało/, name)
+  }
+  assert.equal(manifest.version, JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin/plugin.json'), 'utf8')).version)
+  const hooks = JSON.parse(fs.readFileSync(path.join(repo, 'hooks.json'), 'utf8')).claudy
+  for (const [h] of Object.values(hooks)) assert.ok(fs.existsSync(path.join(repo, h.command.replace('node ', ''))))
 })
 
-test('any other message goes to the model untouched', () => {
-  for (const input of ['napraw test', '/pet-inne', '/petycja', '/inny:pet', 'co robi /pet skin?', undefined]) assert.deepEqual(pet(input), {})
-  assert.deepEqual(pet('/pet', 1), {})
-  assert.equal(run('nie json', 'pet.mjs').raw, '{}')
+test('any other message goes to the model untouched', async t => {
+  const c = computer(t)
+  for (const input of ['napraw test', '/pet-inne', '/petycja', '/inny:pet', 'co robi /pet skin?', undefined]) assert.deepEqual(await c.hook(input), {})
+  assert.deepEqual(await c.hook('/pet', 1), {})
+  assert.equal(await c.run('pet.mjs', 'nie json'), '{}')
+  assert.equal(fs.existsSync(c.at('')), false)
+})
+
+test('an open window gets the crab when it changes, and is told to close', async t => {
+  const c = computer(t)
+  await c.line({})
+  assert.equal(fs.existsSync(c.at('window')), false)
+  c.put('window/open.json', { isOpen: true })
+  await c.line({})
+  const first = fs.readFileSync(c.at('window/state.js'), 'utf8')
+  assert.match(first, /crabState = .*svg/)
+  await c.line({})
+  assert.equal(fs.readFileSync(c.at('window/state.js'), 'utf8'), first)
+  await c.line({ agent_state: 'working' })
+  assert.notEqual(fs.readFileSync(c.at('window/state.js'), 'utf8'), first)
+  assert.match(await c.pet('/pet zamknij'), /zamknięte/)
+  assert.match(fs.readFileSync(c.at('window/state.js'), 'utf8'), /"closed":true/)
+})
+
+test('friends and sync, against the real server', async t => {
+  const server = makeServer({ db: openDb(':memory:'), token: 'sekret' })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${server.address().port}`
+  const [a, b] = [computer(t), computer(t)]
+  a.put('tokens/x.json', { [today]: 12_000 })
+  a.put('limits.json', { limits: { [today]: 85 }, best: 4 })
+  a.put('claude.json', { limits: {}, best: 0, tokens: { [today]: { used: 900_000, cache: 0 } }, lookAt: 1 })
+  b.put('tokens/y.json', { [today]: 3_000 })
+
+  // The nick and the group keep their letters; Claude Code's tokens are not sent by agy.
+  assert.match(await a.pet(`/pet-znajomi dolacz ${url}#Moja-Grupa#sekret Ola`), /Ola \(Ty\): 12 tys\./)
+  assert.match(await a.pet('/pet-znajomi zaproszenie'), /#Moja-Grupa#sekret/)
+  assert.match(await a.pet('/pet'), /Ranking „Moja-Grupa”[\s\S]*Ola \(Ty\)/)
+
+  const code = /dolacz (\S+)/.exec(await a.pet('/pet-sync kod'))[1]
+  assert.match(await b.pet(`/pet-sync dolacz ${code}`), /Wspólna seria: 1 \(rekord 4\)/)
+  assert.match(await b.pet(`/pet-znajomi dolacz ${url}#Moja-Grupa#sekret Ola`), /^[^\n]*\n1\. Ola \(Ty\): 15 tys\.[^\n]*$/)
+
+  // After a turn it goes out by itself, and the turn does not wait for it.
+  b.put('net.json', { ...b.json('net.json'), sentAt: 0 })
+  b.put('tokens/y.json', { [today]: 8_000 })
+  await b.run('stop.mjs', {})
+  for (let i = 0; i < 50 && b.json('net.json').board.today[0].tokens !== 20_000; i += 1) await new Promise(r => setTimeout(r, 100))
+  assert.equal(b.json('net.json').board.today[0].tokens, 20_000)
+
+  assert.match(await b.pet('/pet-znajomi wyjdz'), /Wyszedłeś/)
+  assert.match(await b.pet('/pet-sync wyjdz'), /wyłączona/)
+  assert.match(await b.pet('/pet-znajomi dolacz http://127.0.0.1:9#g Ola'), /brak połączenia/)
 })
